@@ -118,8 +118,8 @@
       <button class="tab" data-view="clientesView">Clientes</button>
       <button class="tab" data-view="produtosView">Produtos</button>
     </div>
-    <div class="status" id="statusSync">Carregando... · v2</div>
-    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v2)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
+    <div class="status" id="statusSync">Carregando... · v3</div>
+    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v3)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
   </div>
 
   <section class="view active" id="caixaView">
@@ -393,7 +393,7 @@ async function carregarDados(){
         ' | Vendas: '+DATA.vendas.length+' | Créditos: '+DATA.cobrancas.length+
         ' | Pagamentos: '+DATA.recebimentos.length;
     }
-    openStatuses('Atualizado com sucesso · v2',false);
+    openStatuses('Atualizado com sucesso · v3',false);
   }catch(err){
     if(requestId!==MOBILE_REQUEST_ID) return;
     console.error(err);
@@ -780,39 +780,46 @@ function saldoMobile(cid){
     .reduce((s,p)=>s+valorSaldoMobile(p),0);
   return {tf,tp,sd:Math.max(0,tf-tp)};
 }
-function diasSemPagMobile(cid){
-  const id=String(cid||'');
-  const pgs=pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id);
-  const crds=creditosSaldoMobile().filter(c=>String(c.cid||'')===id);
-  if(!crds.length) return 0;
-  if(!pgs.length){
-    const tempos=crds.map(c=>parseAnyDate(c.data||c.createdAt||c.updatedAt)).filter(Boolean).map(d=>d.getTime());
-    if(!tempos.length) return 0;
-    const prim=new Date(Math.min(...tempos));
-    return Math.floor((new Date()-prim)/(1000*60*60*24));
+function calcularAtrasoCobrancaMobile(crds,pgs,agora=new Date()){
+  const tolerancia=1;
+  const creditos=crds.slice().sort((a,b)=>new Date(a.data)-new Date(b.data));
+  const pagamentos=pgs.slice().sort((a,b)=>new Date(a.data)-new Date(b.data));
+  const totalCompras=creditos.reduce((s,c)=>s+valorSaldoMobile(c),0);
+  const totalPago=pagamentos.reduce((s,p)=>s+valorSaldoMobile(p),0);
+  if(!creditos.length||totalCompras-totalPago<=tolerancia) return {dias:0,abertas:0,primeira:'',referencia:''};
+  let acumulado=0;
+  const abertas=creditos.filter(c=>{
+    acumulado+=valorSaldoMobile(c);
+    return acumulado-totalPago>tolerancia;
+  });
+  if(!abertas.length) return {dias:0,abertas:0,primeira:'',referencia:''};
+  let referencia=new Date(abertas[0].data);
+  if(pagamentos.length){
+    const ultima=new Date(pagamentos[pagamentos.length-1].data);
+    if(!isNaN(ultima.getTime())&&ultima>referencia) referencia=ultima;
   }
-  const tempos=pgs.map(p=>parseAnyDate(p.data||p.createdAt||p.updatedAt)).filter(Boolean).map(d=>d.getTime());
-  if(!tempos.length) return 0;
-  const ultima=new Date(Math.max(...tempos));
-  return Math.floor((new Date()-ultima)/(1000*60*60*24));
+  return {dias:isNaN(referencia.getTime())?0:Math.floor((agora-referencia)/86400000),
+    abertas:abertas.length,primeira:abertas[0].data||'',referencia:isNaN(referencia.getTime())?'':referencia};
 }
-function primeiraDataCreditoMobile(cid){
+function dadosAtrasoMobile(cid){
   const id=String(cid||'');
-  const crds=creditosSaldoMobile().filter(c=>String(c.cid||'')===id);
-  const datas=crds.map(c=>ymdFromAny(c.data||c.createdAt||c.updatedAt)).filter(Boolean).sort();
-  return datas[0] || '';
+  return calcularAtrasoCobrancaMobile(
+    creditosSaldoMobile().filter(c=>String(c.cid||'')===id),
+    pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id)
+  );
 }
+function diasSemPagMobile(cid){return dadosAtrasoMobile(cid).dias;}
+function primeiraDataCreditoMobile(cid){return ymdFromAny(dadosAtrasoMobile(cid).primeira);}
 function ultimaDataPagamentoMobile(cid){
   const id=String(cid||'');
   const pgs=pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id);
   const datas=pgs.map(p=>ymdFromAny(p.data||p.createdAt||p.updatedAt)).filter(Boolean).sort();
   return datas.length ? datas[datas.length-1] : '';
 }
-function proximoVencimentoMobile(cid){
-  const ultima=ultimaDataPagamentoMobile(cid);
-  if(ultima) return addMonthsKeepDay(ultima, 1);
-  const primeira=primeiraDataCreditoMobile(cid);
-  return primeira ? addMonthsKeepDay(primeira, 1) : '';
+function proximoVencimentoMobile(cid,atraso){
+  const ref=(atraso||dadosAtrasoMobile(cid)).referencia;
+  if(!ref) return '';
+  return ymdFromAny(new Date(ref.getTime()+30*86400000));
 }
 
 function buildDebtEntries(){
@@ -826,11 +833,12 @@ function buildDebtEntries(){
   return clientesValidosMobile().map(cli=>{
     const cid=String(cli.id||'');
     const s=saldoMobile(cid);
-    const dataCompra=primeiraDataCreditoMobile(cid);
+    const atraso=dadosAtrasoMobile(cid);
+    const dataCompra=ymdFromAny(atraso.primeira);
     const ultimoPagamento=ultimaDataPagamentoMobile(cid);
-    const proximoVencimento=proximoVencimentoMobile(cid);
-    const compras=creditosSaldoMobile().filter(c=>String(c.cid||'')===cid).length;
-    const dias=diasSemPagMobile(cid);
+    const proximoVencimento=proximoVencimentoMobile(cid,atraso);
+    const compras=atraso.abertas;
+    const dias=atraso.dias;
 
     return {
       cid,
@@ -846,7 +854,7 @@ function buildDebtEntries(){
       compras,
       vids: creditosSaldoMobile().filter(c=>String(c.cid||'')===cid).map(c=>String(c.vid||c.venda_id||'')).filter(Boolean)
     };
-  }).filter(r=>Number(r.saldo||0)>0.009);
+  }).filter(r=>Number(r.saldo||0)>0.01);
 }
 
 function filterDebts(rows){
@@ -861,28 +869,24 @@ function renderCobrancas(){
   let rows = buildDebtEntries();
   rows = rows.filter(r => !busca || String(r.nome||'').toLowerCase().includes(busca));
   rows = filterDebts(rows);
-  rows.sort((a,b)=>{
-    const av=a.proximoVencimento||'9999-99-99';
-    const bv=b.proximoVencimento||'9999-99-99';
-    return av.localeCompare(bv) || b.saldo-a.saldo;
-  });
+  rows.sort((a,b)=>b.diasBaseCompra-a.diasBaseCompra || b.saldo-a.saldo);
 
   const totalAberto=rows.reduce((s,r)=>s+r.saldo,0);
-  const vencidas=rows.filter(r => r.proximoVencimento && r.proximoVencimento < todayStr()).length;
+  const vencidas=rows.filter(r => r.diasBaseCompra >= 30).length;
 
   document.getElementById('cobrancaCards').innerHTML=[
     cardMetric('Qtd. listada',String(rows.length),'Devedores encontrados','blue'),
     cardMetric('Em aberto',brMoney(totalAberto),'Total pendente','red'),
-    cardMetric('Vencidas',String(vencidas),'Pelo próximo vencimento','gold'),
+    cardMetric('30 dias ou +',String(vencidas),'Mesmo critério de atraso do caixa','gold'),
     cardMetric('Clientes',String(new Set(rows.map(r=>r.nome)).size),'Nomes distintos','green')
   ].join('');
 
   document.getElementById('listaCobrancas').innerHTML = rows.length
     ? rows.map(r=>{
-        const st=statusDebtByDue(r.proximoVencimento);
+        const st=r.diasBaseCompra>=30?{text:'Em atraso',cls:'danger'}:{text:'Em aberto',cls:'ok'};
         const valor=brMoney(r.saldo);
         const detalhe = [
-          `Compra inicial: ${formatBrDate(r.dataCompra)||'-'}`,
+          `Primeira compra em aberto: ${formatBrDate(r.dataCompra)||'-'}`,
           `Pago: ${brMoney(r.totalPago)}`,
           `Últ. pagamento: ${formatBrDate(r.ultimoPagamento)||'-'}`
         ].join(' • ');
@@ -890,7 +894,7 @@ function renderCobrancas(){
           <div class="row">
             <div>
               <div><strong>${escapeHtml(r.nome)}</strong></div>
-              <div class="small muted">Próx. cobrança: ${escapeHtml(formatBrDate(r.proximoVencimento)||'-')}</div>
+              <div class="small muted">Cobrança (30 dias): ${escapeHtml(formatBrDate(r.proximoVencimento)||'-')}</div>
             </div>
             <div style="text-align:right">
               <div class="highlight">${escapeHtml(valor)}</div>
@@ -898,7 +902,7 @@ function renderCobrancas(){
             </div>
           </div>
           <div class="small muted" style="margin-top:8px">${escapeHtml(detalhe)}</div>
-          <div class="small muted" style="margin-top:6px">${r.compras} compra(s) em aberto • Saldo restante de ${escapeHtml(brMoney(r.saldo))}.</div>
+          <div class="small muted" style="margin-top:6px">${r.compras} compra(s) em aberto • ${r.diasBaseCompra} dia(s) sem pagamento (critério do caixa).</div>
           <div class="actions">
             <button class="btn" onclick='enviarCobrancaWhatsapp(${JSON.stringify({nome:r.nome,cid:r.cid,telefone:r.telefone,saldo:r.saldo,proximoVencimento:r.proximoVencimento})}, "opcao1")'>Opção 1</button>
             <button class="btn light" onclick='enviarCobrancaWhatsapp(${JSON.stringify({nome:r.nome,cid:r.cid,telefone:r.telefone,saldo:r.saldo,proximoVencimento:r.proximoVencimento})}, "opcao2")'>Opção 2</button>
