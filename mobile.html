@@ -725,20 +725,44 @@ function clientesValidosMobile(){
 function formaPag(row){
   return String(row.forma || row.forma_pagamento || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim();
 }
+// Saldo de clientes: espelho do mapa de saldos do desktop, usando os campos
+// normalizados por sheets-sync.js. Não inferir o cliente de um pagamento.
+// Manter as funções dos relatórios e do caixa independentes.
+function valorSaldoMobile(row){
+  const n=Number(String(row.valor ?? row.val ?? '').replace(',', '.'));
+  return Number.isFinite(n) ? n : 0;
+}
+function creditosSaldoMobile(){
+  const ids=vendaIdsSetMobile();
+  return (DATA.cobrancas||[]).filter(c=>{
+    if(!c || c.deletedAt) return false;
+    const vid=String(c.vid || c.venda_id || '');
+    return !vid || ids.has(vid);
+  });
+}
+function pagamentosSaldoMobile(){
+  const ids=vendaIdsSetMobile();
+  return (DATA.recebimentos||[]).filter(p=>{
+    if(!p || p.deletedAt) return false;
+    const vid=String(p.venda_id || p.vid || '');
+    return !vid || vid.startsWith('cid:') || ids.has(vid);
+  });
+}
 function saldoMobile(cid){
   const id=String(cid||'');
-  const tf=creditosValidosMobile()
+  if(!id) return {tf:0,tp:0,sd:0};
+  const tf=creditosSaldoMobile()
     .filter(c=>String(c.cid||'')===id)
-    .reduce((s,c)=>s+getValorLancamento(c),0);
-  const tp=pagamentosValidosMobile()
+    .reduce((s,c)=>s+valorSaldoMobile(c),0);
+  const tp=pagamentosSaldoMobile()
     .filter(p=>String(p.cid||'')===id)
-    .reduce((s,p)=>s+getValorLancamento(p),0);
-  return {tf, tp, sd: Math.max(0, tf - tp)};
+    .reduce((s,p)=>s+valorSaldoMobile(p),0);
+  return {tf,tp,sd:Math.max(0,tf-tp)};
 }
 function diasSemPagMobile(cid){
   const id=String(cid||'');
-  const pgs=pagamentosValidosMobile().filter(p=>String(p.cid||'')===id);
-  const crds=creditosValidosMobile().filter(c=>String(c.cid||'')===id);
+  const pgs=pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id);
+  const crds=creditosSaldoMobile().filter(c=>String(c.cid||'')===id);
   if(!crds.length) return 0;
   if(!pgs.length){
     const tempos=crds.map(c=>parseAnyDate(c.data||c.createdAt||c.updatedAt)).filter(Boolean).map(d=>d.getTime());
@@ -753,13 +777,13 @@ function diasSemPagMobile(cid){
 }
 function primeiraDataCreditoMobile(cid){
   const id=String(cid||'');
-  const crds=creditosValidosMobile().filter(c=>String(c.cid||'')===id);
+  const crds=creditosSaldoMobile().filter(c=>String(c.cid||'')===id);
   const datas=crds.map(c=>ymdFromAny(c.data||c.createdAt||c.updatedAt)).filter(Boolean).sort();
   return datas[0] || '';
 }
 function ultimaDataPagamentoMobile(cid){
   const id=String(cid||'');
-  const pgs=pagamentosValidosMobile().filter(p=>String(p.cid||'')===id);
+  const pgs=pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id);
   const datas=pgs.map(p=>ymdFromAny(p.data||p.createdAt||p.updatedAt)).filter(Boolean).sort();
   return datas.length ? datas[datas.length-1] : '';
 }
@@ -784,7 +808,7 @@ function buildDebtEntries(){
     const dataCompra=primeiraDataCreditoMobile(cid);
     const ultimoPagamento=ultimaDataPagamentoMobile(cid);
     const proximoVencimento=proximoVencimentoMobile(cid);
-    const compras=creditosValidosMobile().filter(c=>String(c.cid||'')===cid).length;
+    const compras=creditosSaldoMobile().filter(c=>String(c.cid||'')===cid).length;
     const dias=diasSemPagMobile(cid);
 
     return {
@@ -799,7 +823,7 @@ function buildDebtEntries(){
       proximoVencimento,
       diasBaseCompra: dias,
       compras,
-      vids: creditosValidosMobile().filter(c=>String(c.cid||'')===cid).map(c=>String(c.vid||c.venda_id||'')).filter(Boolean)
+      vids: creditosSaldoMobile().filter(c=>String(c.cid||'')===cid).map(c=>String(c.vid||c.venda_id||'')).filter(Boolean)
     };
   }).filter(r=>Number(r.saldo||0)>0.009);
 }
