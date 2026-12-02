@@ -144,8 +144,8 @@
       <button class="tab" data-view="produtosView">Produtos</button>
       <button class="tab" data-view="graficoView">Gráficos</button>
     </div>
-    <div class="status" id="statusSync">Carregando... · v4</div>
-    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v4)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
+    <div class="status" id="statusSync">Carregando... · v5</div>
+    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v5)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
   </div>
 
   <section class="view active" id="caixaView">
@@ -337,6 +337,7 @@ const API_URL="https://script.google.com/macros/s/AKfycbxvE2DpOpZDW1bZOvatqdN0Hj
 const REFRESH_MS=2*60*1000;
 let MOBILE_REQUEST_ID=0;
 let MOBILE_LAST_OK='';
+let MOBILE_FETCH_IN_FLIGHT=false;
 let DATA={clientes:[],produtos:[],vendas:[],recebimentos:[],cobrancas:[]};
 let COBRANCA_FILTER='todos';
 
@@ -412,6 +413,8 @@ function validarBaseMobile(raw){
   return raw;
 }
 async function carregarDados(){
+  if(MOBILE_FETCH_IN_FLIGHT)return;
+  MOBILE_FETCH_IN_FLIGHT=true;
   const requestId=++MOBILE_REQUEST_ID;
   openStatuses('Atualizando...',false);
   try{
@@ -429,21 +432,22 @@ async function carregarDados(){
       cobrancas:activeRows(raw.cobrancas)
     };
     DATA=snapshot;
-    renderTudo();
     MOBILE_LAST_OK=new Date().toLocaleString('pt-BR');
-    atualizarGraficosSeguro();
+    renderTudo();
     const diag=document.getElementById('mobileDiagDados');
     if(diag){
       diag.textContent='Última leitura: '+MOBILE_LAST_OK+' | Clientes: '+DATA.clientes.length+
         ' | Vendas: '+DATA.vendas.length+' | Créditos: '+DATA.cobrancas.length+
         ' | Pagamentos: '+DATA.recebimentos.length;
     }
-    openStatuses('Atualizado com sucesso · v4',false);
+    openStatuses('Atualizado com sucesso · v5',false);
   }catch(err){
     if(requestId!==MOBILE_REQUEST_ID) return;
     console.error(err);
     openStatuses('Falha na atualização: '+(err.message||'erro')+
       (MOBILE_LAST_OK?' · dados anteriores de '+MOBILE_LAST_OK:' · sem leitura válida'),true);
+  }finally{
+    MOBILE_FETCH_IN_FLIGHT=false;
   }
 }
 function normalizeFormaVenda(v){
@@ -512,6 +516,7 @@ function buildCaixa(dateStr){
   return {vendasDia,recebDia,vendasVista,novasCred,totalVendasVista,totalRecebCred,totalNovoCred,totalCaixa,formas,movs};
 }
 function renderCaixa(){
+  if(!MOBILE_LAST_OK)return;
   const dateStr=document.getElementById('caixaData').value||todayStr();
   const c=buildCaixa(dateStr);
   document.getElementById('caixaCards').innerHTML=[
@@ -749,12 +754,26 @@ function getValorLancamento(row){
     0
   );
 }
+// Cache somente em memória, invalidado automaticamente a cada novo snapshot.
+let MOBILE_INDEX_SOURCE=null;
+let MOBILE_INDEX=null;
+function indiceMobile(){
+  if(MOBILE_INDEX_SOURCE!==DATA){
+    MOBILE_INDEX_SOURCE=DATA;
+    MOBILE_INDEX={};
+  }
+  return MOBILE_INDEX;
+}
 function vendaIdsSetMobile(){
-  return new Set((DATA.vendas||[]).filter(v=>!v.deletedAt).map(v=>String(v.id||'')));
+  const idx=indiceMobile();
+  if(!idx.vendaIds)idx.vendaIds=new Set((DATA.vendas||[]).filter(v=>!v.deletedAt).map(v=>String(v.id||'')));
+  return idx.vendaIds;
 }
 function creditosValidosMobile(){
+  const idx=indiceMobile();
+  if(idx.creditosRel)return idx.creditosRel;
   const ids=vendaIdsSetMobile();
-  return (DATA.cobrancas||[]).filter(c=>{
+  return idx.creditosRel=(DATA.cobrancas||[]).filter(c=>{
     if(!c || c.deletedAt) return false;
     const vid=String(c.vid || c.venda_id || '');
     if(!vid) return true;
@@ -770,8 +789,10 @@ function cidPagamentoMobile(p){
   return venda ? String(venda.cid||'') : '';
 }
 function pagamentosValidosMobile(){
+  const idx=indiceMobile();
+  if(idx.pagamentosRel)return idx.pagamentosRel;
   const ids=vendaIdsSetMobile();
-  return (DATA.recebimentos||[]).filter(p=>{
+  return idx.pagamentosRel=(DATA.recebimentos||[]).filter(p=>{
     if(!p || p.deletedAt) return false;
     const vid=String(p.vid || p.venda_id || '');
     if(!vid) return true;
@@ -799,31 +820,52 @@ function valorSaldoMobile(row){
   return Number.isFinite(n) ? n : 0;
 }
 function creditosSaldoMobile(){
+  const idx=indiceMobile();
+  if(idx.creditosSaldo)return idx.creditosSaldo;
   const ids=vendaIdsSetMobile();
-  return (DATA.cobrancas||[]).filter(c=>{
+  return idx.creditosSaldo=(DATA.cobrancas||[]).filter(c=>{
     if(!c || c.deletedAt) return false;
     const vid=String(c.vid || c.venda_id || '');
     return !vid || ids.has(vid);
   });
 }
 function pagamentosSaldoMobile(){
+  const idx=indiceMobile();
+  if(idx.pagamentosSaldo)return idx.pagamentosSaldo;
   const ids=vendaIdsSetMobile();
-  return (DATA.recebimentos||[]).filter(p=>{
+  return idx.pagamentosSaldo=(DATA.recebimentos||[]).filter(p=>{
     if(!p || p.deletedAt) return false;
     const vid=String(p.venda_id || p.vid || '');
     return !vid || vid.startsWith('cid:') || ids.has(vid);
   });
 }
+function agruparLancamentosMobile(creditos,pagamentos){
+  const mapa=new Map();
+  function grupo(row){
+    const id=String(row.cid||'');
+    if(!mapa.has(id))mapa.set(id,{creditos:[],pagamentos:[]});
+    return mapa.get(id);
+  }
+  creditos.forEach(c=>grupo(c).creditos.push(c));
+  pagamentos.forEach(p=>grupo(p).pagamentos.push(p));
+  return mapa;
+}
+function saldoGrupoMobile(g){
+  const tf=g.creditos.reduce((s,c)=>s+valorSaldoMobile(c),0);
+  const tp=g.pagamentos.reduce((s,p)=>s+valorSaldoMobile(p),0);
+  return {tf,tp,sd:Math.max(0,tf-tp)};
+}
+function grupoFinanceiroMobile(cid){
+  const idx=indiceMobile();
+  if(!idx.financeiro)idx.financeiro=agruparLancamentosMobile(creditosSaldoMobile(),pagamentosSaldoMobile());
+  return idx.financeiro.get(String(cid||''))||{creditos:[],pagamentos:[]};
+}
 function saldoMobile(cid){
   const id=String(cid||'');
-  if(!id) return {tf:0,tp:0,sd:0};
-  const tf=creditosSaldoMobile()
-    .filter(c=>String(c.cid||'')===id)
-    .reduce((s,c)=>s+valorSaldoMobile(c),0);
-  const tp=pagamentosSaldoMobile()
-    .filter(p=>String(p.cid||'')===id)
-    .reduce((s,p)=>s+valorSaldoMobile(p),0);
-  return {tf,tp,sd:Math.max(0,tf-tp)};
+  if(!id)return {tf:0,tp:0,sd:0};
+  const g=grupoFinanceiroMobile(id);
+  if(!g.saldo)g.saldo=saldoGrupoMobile(g);
+  return g.saldo;
 }
 function calcularAtrasoCobrancaMobile(crds,pgs,agora=new Date()){
   const tolerancia=1;
@@ -848,16 +890,14 @@ function calcularAtrasoCobrancaMobile(crds,pgs,agora=new Date()){
 }
 function dadosAtrasoMobile(cid){
   const id=String(cid||'');
-  return calcularAtrasoCobrancaMobile(
-    creditosSaldoMobile().filter(c=>String(c.cid||'')===id),
-    pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id)
-  );
+  const g=grupoFinanceiroMobile(id);
+  return calcularAtrasoCobrancaMobile(g.creditos,g.pagamentos);
 }
 function diasSemPagMobile(cid){return dadosAtrasoMobile(cid).dias;}
 function primeiraDataCreditoMobile(cid){return ymdFromAny(dadosAtrasoMobile(cid).primeira);}
 function ultimaDataPagamentoMobile(cid){
   const id=String(cid||'');
-  const pgs=pagamentosSaldoMobile().filter(p=>String(p.cid||'')===id);
+  const pgs=grupoFinanceiroMobile(id).pagamentos;
   const datas=pgs.map(p=>ymdFromAny(p.data||p.createdAt||p.updatedAt)).filter(Boolean).sort();
   return datas.length ? datas[datas.length-1] : '';
 }
@@ -875,7 +915,7 @@ function buildDebtEntries(){
     status da aba cobranças. Assim cliente quitado, como Adriana, some quando os
     recebimentos cobrem o total dos créditos.
   */
-  return clientesValidosMobile().map(cli=>{
+  return clientesValidosMobile().filter(cli=>saldoMobile(cli.id).sd>0.01).map(cli=>{
     const cid=String(cli.id||'');
     const s=saldoMobile(cid);
     const atraso=dadosAtrasoMobile(cid);
@@ -897,7 +937,7 @@ function buildDebtEntries(){
       proximoVencimento,
       diasBaseCompra: dias,
       compras,
-      vids: creditosSaldoMobile().filter(c=>String(c.cid||'')===cid).map(c=>String(c.vid||c.venda_id||'')).filter(Boolean)
+      vids: grupoFinanceiroMobile(cid).creditos.map(c=>String(c.vid||c.venda_id||'')).filter(Boolean)
     };
   }).filter(r=>Number(r.saldo||0)>0.01);
 }
@@ -910,6 +950,7 @@ function filterDebts(rows){
 }
 
 function renderCobrancas(){
+  if(!MOBILE_LAST_OK)return;
   const busca=document.getElementById('buscaCobranca').value.trim().toLowerCase();
   let rows = buildDebtEntries();
   rows = rows.filter(r => !busca || String(r.nome||'').toLowerCase().includes(busca));
@@ -1010,6 +1051,7 @@ function applyProductSearch(code){
 }
 
 function renderClientes(){
+  if(!MOBILE_LAST_OK)return;
   const q=normText(document.getElementById('buscaClienteMobile')?.value);
   let rows=clientesValidosMobile();
   if(q){
@@ -1053,8 +1095,12 @@ function renderClientes(){
   }).join('') : '<div class="empty">Nenhum cliente encontrado.</div>';
 }
 
+let MOBILE_PROD_LIMIT=60;
+let MOBILE_PROD_QUERY=null;
 function renderProdutos(){
+  if(!MOBILE_LAST_OK)return;
   const q=normText(document.getElementById('buscaProdutoMobile')?.value);
+  if(q!==MOBILE_PROD_QUERY){MOBILE_PROD_QUERY=q;MOBILE_PROD_LIMIT=60;}
   const qDigits=digitsOnly(q);
   let rows=produtosValidosMobile();
   if(q){
@@ -1071,7 +1117,7 @@ function renderProdutos(){
 
   document.getElementById('produtosCards').innerHTML = '';
 
-  document.getElementById('listaProdutosMobile').innerHTML = rows.length ? rows.map(p=>{
+  document.getElementById('listaProdutosMobile').innerHTML = rows.length ? rows.slice(0,MOBILE_PROD_LIMIT).map(p=>{
     const estq=productStockValue(p);
     return `<div class="item">
       <div class="row">
@@ -1089,6 +1135,13 @@ function renderProdutos(){
       <div class="actions"><button class="btn light" type="button" onclick='selecionarProdutoEtiqueta(${JSON.stringify({id:p.id||'',nome:p.nome||'',cod:p.cod||'',ean:p.ean||'',preco:p.preco||0})})'>Etiqueta</button></div>
     </div>`;
   }).join('') : '<div class="empty">Nenhum produto encontrado.</div>';
+  if(rows.length>MOBILE_PROD_LIMIT){
+    const more=document.createElement('button');
+    more.type='button';more.className='pill secondary';
+    more.textContent='Mostrar mais produtos ('+Math.min(MOBILE_PROD_LIMIT,rows.length)+' de '+rows.length+')';
+    more.addEventListener('click',()=>{MOBILE_PROD_LIMIT+=60;renderProdutos();});
+    document.getElementById('listaProdutosMobile').appendChild(more);
+  }
 }
 
 
@@ -1571,7 +1624,49 @@ function bindGraficosMobile(){
   document.getElementById('grafMesMobile').addEventListener('change',atualizarGraficosSeguro);
 }
 
-function renderTudo(){ renderCaixa(); renderRelatorios(); renderCobrancas(); renderClientes(); renderProdutos(); }
+// Inicialização rápida: somente a aba visível antes da primeira pintura.
+const MOBILE_TAB_ORDER=['caixaView','relatoriosView','cobrancasView','clientesView','produtosView','graficoView'];
+const MOBILE_TAB_READY=new Map();
+let MOBILE_RENDER_GENERATION=0;
+function renderAbaMobile(id,force=false){
+  if(!MOBILE_LAST_OK)return;
+  if(!force&&MOBILE_TAB_READY.get(id)===DATA)return;
+  const fns={caixaView:renderCaixa,relatoriosView:renderRelatorios,cobrancasView:renderCobrancas,clientesView:renderClientes,produtosView:renderProdutos,graficoView:renderGraficosMobile};
+  const fn=fns[id];if(!fn)return;
+  try{fn();MOBILE_TAB_READY.set(id,DATA);}
+  catch(e){console.error('Falha ao montar '+id,e);}
+}
+function prepararAbasMobile(){
+  const generation=++MOBILE_RENDER_GENERATION;
+  const fila=MOBILE_TAB_ORDER.filter(id=>id!=='graficoView');
+  function etapa(){
+    if(generation!==MOBILE_RENDER_GENERATION||document.visibilityState==='hidden')return;
+    const id=fila.shift();if(!id)return;
+    renderAbaMobile(id);
+    if(fila.length)agendar();
+  }
+  function agendar(){
+    // Ceder ao navegador entre abas; não disputar a abertura ou o toque.
+    setTimeout(()=>{
+      if(generation!==MOBILE_RENDER_GENERATION)return;
+      if(typeof window.requestIdleCallback==='function')window.requestIdleCallback(etapa,{timeout:1200});
+      else etapa();
+    },100);
+  }
+  agendar();
+}
+function renderTudo(){
+  const ativa=document.querySelector('.view.active')?.id||'caixaView';
+  renderAbaMobile(ativa,true);
+  prepararAbasMobile();
+}
+function mostrarCarregamentoInicialMobile(){
+  for(const id of ['caixaCards','relatorioCards','cobrancaCards','clientesCards','listaProdutosMobile','grafConteudoMobile']){
+    const el=document.getElementById(id);
+    if(el)el.innerHTML='<div class="card empty">Aguardando leitura da planilha...</div>';
+  }
+}
+
 
 function bindEvents(){
   bindGraficosMobile();
@@ -1581,7 +1676,7 @@ function bindEvents(){
       document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
       btn.classList.add('active');
       document.getElementById(btn.dataset.view).classList.add('active');
-      if(btn.dataset.view==='graficoView')atualizarGraficosSeguro();
+      renderAbaMobile(btn.dataset.view);
     });
   });
   document.querySelectorAll('[data-cfilter]').forEach(btn=>{
@@ -1618,7 +1713,7 @@ function bindEvents(){
 function init(){
   document.getElementById('caixaData').value=todayStr();
   bindEvents();
-  renderTudo();
+  mostrarCarregamentoInicialMobile();
   carregarDados();
   setInterval(carregarDados, REFRESH_MS);
 }
