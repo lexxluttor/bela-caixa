@@ -118,7 +118,8 @@
       <button class="tab" data-view="clientesView">Clientes</button>
       <button class="tab" data-view="produtosView">Produtos</button>
     </div>
-    <div class="status" id="statusSync">Carregando...</div>
+    <div class="status" id="statusSync">Carregando... · v2</div>
+    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v2)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
   </div>
 
   <section class="view active" id="caixaView">
@@ -289,7 +290,9 @@
 
 <script>
 const API_URL="https://script.google.com/macros/s/AKfycbxvE2DpOpZDW1bZOvatqdN0HjSOXI3gvFdGPSj7qeUb6NF2V-K18-5tpil1KGW4O1lB/exec";
-const REFRESH_MS=15*60*1000;
+const REFRESH_MS=2*60*1000;
+let MOBILE_REQUEST_ID=0;
+let MOBILE_LAST_OK='';
 let DATA={clientes:[],produtos:[],vendas:[],recebimentos:[],cobrancas:[]};
 let COBRANCA_FILTER='todos';
 
@@ -358,26 +361,44 @@ function openStatuses(text,isError){
 function cardMetric(label,value,subline,color){
   return `<div class="card metric ${color||''}"><div class="label">${escapeHtml(label)}</div><div class="value">${escapeHtml(value)}</div><div class="subline">${escapeHtml(subline||'')}</div></div>`;
 }
+function validarBaseMobile(raw){
+  if(!raw || typeof raw!=='object' || raw.ok===false) throw new Error(raw?.error || 'Resposta inválida do servidor');
+  const faltam=['clientes','produtos','vendas','recebimentos','cobrancas'].filter(k=>!Array.isArray(raw[k]));
+  if(faltam.length) throw new Error('Resposta incompleta: '+faltam.join(', '));
+  return raw;
+}
 async function carregarDados(){
+  const requestId=++MOBILE_REQUEST_ID;
   openStatuses('Atualizando...',false);
   try{
-    const res=await fetch(API_URL,{method:'GET',cache:'no-store'});
+    const url=new URL(API_URL);
+    url.searchParams.set('action','getAll');
+    const res=await fetch(url.toString(),{method:'GET',cache:'no-store'});
     if(!res.ok) throw new Error('Falha ao buscar dados');
-    const text=await res.text();
-    const raw=safeJson(text,null);
-    if(!raw) throw new Error('Resposta inválida do servidor');
-    if(raw.ok===false) throw new Error(raw.error||'Erro retornado pelo servidor');
-    DATA.clientes=activeClientes(raw.clientes||[]);
-    DATA.produtos=activeProdutos(raw.produtos||[]);
-    DATA.vendas=activeRows(raw.vendas||[]);
-    DATA.recebimentos=activeRows(raw.recebimentos||[]);
-    DATA.cobrancas=activeRows(raw.cobrancas||[]);
+    const raw=validarBaseMobile(safeJson(await res.text(),null));
+    if(requestId!==MOBILE_REQUEST_ID) return;
+    const snapshot={
+      clientes:activeClientes(raw.clientes),
+      produtos:activeProdutos(raw.produtos),
+      vendas:activeRows(raw.vendas),
+      recebimentos:activeRows(raw.recebimentos),
+      cobrancas:activeRows(raw.cobrancas)
+    };
+    DATA=snapshot;
     renderTudo();
-    openStatuses('Atualizado com sucesso',false);
+    MOBILE_LAST_OK=new Date().toLocaleString('pt-BR');
+    const diag=document.getElementById('mobileDiagDados');
+    if(diag){
+      diag.textContent='Última leitura: '+MOBILE_LAST_OK+' | Clientes: '+DATA.clientes.length+
+        ' | Vendas: '+DATA.vendas.length+' | Créditos: '+DATA.cobrancas.length+
+        ' | Pagamentos: '+DATA.recebimentos.length;
+    }
+    openStatuses('Atualizado com sucesso · v2',false);
   }catch(err){
+    if(requestId!==MOBILE_REQUEST_ID) return;
     console.error(err);
-    renderTudo();
-    openStatuses('Não foi possível atualizar agora',true);
+    openStatuses('Falha na atualização: '+(err.message||'erro')+
+      (MOBILE_LAST_OK?' · dados anteriores de '+MOBILE_LAST_OK:' · sem leitura válida'),true);
   }
 }
 function normalizeFormaVenda(v){
@@ -966,6 +987,7 @@ function renderClientes(){
     const cpf=c.cpf||'-';
     const endereco=c.endereco||c.end||'-';
     const obs=c.obs||'';
+    const financeiro=saldoMobile(c.id);
     return `<div class="item">
       <div class="row">
         <div>
@@ -975,7 +997,8 @@ function renderClientes(){
         <div class="small muted">${escapeHtml(cpf)}</div>
       </div>
       <div class="small muted" style="margin-top:8px">Endereço: ${escapeHtml(endereco)}</div>
-      <div class="small muted" style="margin-top:6px">Saldo crediário: <strong>${escapeHtml(brMoney(saldoMobile(c.id).sd))}</strong></div>
+      <div class="small muted" style="margin-top:6px">Saldo crediário: <strong>${escapeHtml(brMoney(financeiro.sd))}</strong></div>
+      <div class="small muted">Total crediário: ${escapeHtml(brMoney(financeiro.tf))} · Total pago: ${escapeHtml(brMoney(financeiro.tp))}</div>
       ${obs?`<div class="small muted" style="margin-top:6px">Obs: ${escapeHtml(obs)}</div>`:''}
     </div>`;
   }).join('') : '<div class="empty">Nenhum cliente encontrado.</div>';
