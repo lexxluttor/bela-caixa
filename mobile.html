@@ -144,8 +144,8 @@
       <button class="tab" data-view="produtosView">Produtos</button>
       <button class="tab" data-view="graficoView">Gráficos</button>
     </div>
-    <div class="status" id="statusSync">Carregando... · v5</div>
-    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v5)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
+    <div class="status" id="statusSync">Carregando... · v6</div>
+    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v6)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
   </div>
 
   <section class="view active" id="caixaView">
@@ -440,7 +440,7 @@ async function carregarDados(){
         ' | Vendas: '+DATA.vendas.length+' | Créditos: '+DATA.cobrancas.length+
         ' | Pagamentos: '+DATA.recebimentos.length;
     }
-    openStatuses('Atualizado com sucesso · v5',false);
+    openStatuses('Atualizado com sucesso · v6',false);
   }catch(err){
     if(requestId!==MOBILE_REQUEST_ID) return;
     console.error(err);
@@ -1438,7 +1438,7 @@ function stopScanner(){
 }
 
 
-/* Graficos: leitura da mesma base do mobile; faturamento e caixa nao se somam. */
+/* Graficos: faturamento realizado = vendas a vista + recebimentos. Crediario novo e informativo. */
 const GRAF_MESES=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 const GRAF_CORES={vendas:'#a64c4c',caixa:'#3e7f57',crediario:'#4c79b8',receb:'#b48434',anterior:'#aaa09b'};
 let GRAF_MODO='mensal';
@@ -1483,7 +1483,7 @@ function grafAgrega(vendas,pagamentos,periodo){
     semana[(dia.getDay()+6)%7].dias++;
     dia.setDate(dia.getDate()+1);
   }
-  const total={vendas:0,vista:0,crediario:0,receb:0,caixa:0,qtd:0,qtdReceb:0};
+  const total={vendas:0,vista:0,crediario:0,receb:0,caixa:0,qtd:0,qtdVista:0,qtdReceb:0};
   const soma=(map,k,v)=>map.set(k,(map.get(k)||0)+v);
   let itensSemDados=0;
   for(const v of vendas){
@@ -1494,8 +1494,11 @@ function grafAgrega(vendas,pagamentos,periodo){
     total.vendas+=val;total[campo]+=val;total.qtd++;
     b.vendas+=val;b[campo]+=val;b.qtd++;
     diasAtivos.add(d);
-    const sem=semana[(parseAnyDate(d).getDay()+6)%7];sem.valor+=val;sem.qtd++;
-    if(campo==='vista')soma(formasVista,grafForma(normalizeFormaVenda(v)),val);
+    const sem=semana[(parseAnyDate(d).getDay()+6)%7];sem.qtd++;
+    if(campo==='vista'){
+      sem.valor+=val;total.qtdVista++;
+      soma(formasVista,grafForma(normalizeFormaVenda(v)),val);
+    }
     const itens=Array.isArray(v.itens)?v.itens:safeJson(v.itens_json||'[]',[]);
     if(!Array.isArray(itens)||!itens.length){itensSemDados++;continue;}
     for(const item of itens){
@@ -1510,6 +1513,7 @@ function grafAgrega(vendas,pagamentos,periodo){
     const b=mapa.get(mensal?d:d.slice(0,7));if(!b)continue;
     const val=grafCentavos(p.valor??p.val);
     b.receb+=val;total.receb+=val;total.qtdReceb++;
+    semana[(parseAnyDate(d).getDay()+6)%7].valor+=val;
     soma(formasReceb,grafForma(formaPag(p)),val);
   }
   for(const b of buckets)b.caixa=b.vista+b.receb;
@@ -1557,7 +1561,7 @@ function grafColunas(buckets,series){
 }
 function grafCard(title,note,body){return '<div class="card"><h3>'+escapeHtml(title)+'</h3><p class="graph-note">'+escapeHtml(note)+'</p>'+body+'</div>';}
 function grafComparacao(a,b){
-  const rows=[['Faturamento','vendas'],['Vendas à vista','vista'],['Novo crediário','crediario'],['Recebimentos','receb'],['Entradas de caixa','caixa'],['Quantidade de vendas','qtd']];
+  const rows=[['Faturamento','caixa'],['Vendas à vista','vista'],['Recebimentos','receb'],['Novo crediário (informativo)','crediario'],['Quantidade de vendas','qtd']];
   return '<div class="table-wrap"><table><thead><tr><th>Indicador</th><th>Atual</th><th>Anterior</th><th>Variação</th></tr></thead><tbody>'+rows.map(([label,k])=>'<tr><td>'+label+'</td><td class="num">'+escapeHtml(k==='qtd'?String(a[k]):grafReais(a[k]))+'</td><td class="num">'+escapeHtml(k==='qtd'?String(b[k]):grafReais(b[k]))+'</td><td>'+grafDelta(a[k],b[k])+'</td></tr>').join('')+'</tbody></table></div>';
 }
 function renderGraficosMobile(){
@@ -1581,34 +1585,34 @@ function renderGraficosMobile(){
   if(p.futuro){root.innerHTML='<div class="card empty">Selecione um período já iniciado.</div>';return;}
   const atual=grafAgrega(vendas,pagamentos,p),ant=grafAgrega(vendas,pagamentos,{inicio:p.inicioAnt,fim:p.fimAnt,mensal:p.mensal});
   const a=atual.total,b=ant.total;
-  const melhores=atual.buckets.filter(x=>x.qtd>0).sort((x,y)=>y.vendas-x.vendas);
+  const melhores=atual.buckets.filter(x=>x.caixa!==0).sort((x,y)=>y.caixa-x.caixa);
   const melhor=melhores[0];
   const cards=[
-    cardMetric('Faturamento',grafReais(a.vendas),'À vista + crediário','red'),
-    cardMetric('Entradas de caixa',grafReais(a.caixa),'À vista + recebimentos','green'),
+    cardMetric('Faturamento',grafReais(a.caixa),'À vista + recebimentos','green'),
     cardMetric('À vista',grafReais(a.vista),'Vendas sem crediário','blue'),
-    cardMetric('Novo crediário',grafReais(a.crediario),'Vendas no crediário','gold'),
+    cardMetric('Novo crediário',grafReais(a.crediario),'Informativo: não soma ao faturamento','gold'),
     cardMetric('Recebimentos',grafReais(a.receb),a.qtdReceb+' pagamento(s)','green'),
     cardMetric('Vendas',String(a.qtd),atual.diasAtivos+' dia(s) com vendas','blue'),
-    cardMetric('Ticket médio',grafReais(a.qtd?a.vendas/a.qtd:0),'Por venda realizada','gold'),
-    cardMetric('Média '+(p.mensal?'diária':'mensal'),grafReais(atual.buckets.length?a.vendas/atual.buckets.length:0),'Por '+(p.mensal?'dia corrido':'mês transcorrido'),'red'),
-    cardMetric('Melhor '+(p.mensal?'dia':'mês'),melhor?grafReais(melhor.vendas):'—',melhor?melhor.label:'Sem vendas','green'),
-    cardMetric('Crescimento de vendas',b.vendas?((a.vendas-b.vendas)/Math.abs(b.vendas)*100).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'—',b.vendas?'Em relação ao período anterior':'Sem base anterior','blue')
+    cardMetric('Ticket médio à vista',grafReais(a.qtdVista?a.vista/a.qtdVista:0),'Por venda à vista','gold'),
+    cardMetric('Faturamento médio '+(p.mensal?'diário':'mensal'),grafReais(atual.buckets.length?a.caixa/atual.buckets.length:0),'Por '+(p.mensal?'dia corrido':'mês transcorrido'),'red'),
+    cardMetric('Melhor '+(p.mensal?'dia':'mês'),melhor?grafReais(melhor.caixa):'—',melhor?melhor.label+' • faturamento':'Sem entradas','green'),
+    cardMetric('Crescimento do faturamento',b.caixa?((a.caixa-b.caixa)/Math.abs(b.caixa)*100).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'—',b.caixa?'Em relação ao período anterior':'Sem base anterior','blue')
   ].join('');
-  const series=[{key:'vendas',label:'Faturamento',color:GRAF_CORES.vendas},{key:'caixa',label:'Entradas',color:GRAF_CORES.caixa}];
-  const prevBuckets=atual.buckets.map((x,i)=>({...x,anterior:ant.buckets[i]?.vendas||0}));
-  const compSeries=[{key:'vendas',label:'Atual',color:GRAF_CORES.vendas},{key:'anterior',label:'Anterior',color:GRAF_CORES.anterior}];
+  const series=[{key:'caixa',label:'Faturamento',color:GRAF_CORES.caixa}];
+  const prevBuckets=atual.buckets.map((x,i)=>({...x,anterior:ant.buckets[i]?.caixa||0}));
+  const compSeries=[{key:'caixa',label:'Atual',color:GRAF_CORES.caixa},{key:'anterior',label:'Anterior',color:GRAF_CORES.anterior}];
   const fmtQtd=v=>v.toLocaleString('pt-BR',{maximumFractionDigits:2})+' un.';
   root.innerHTML='<div class="grid cards" style="margin-bottom:12px">'+cards+'</div>'+
-    grafCard('Evolução do faturamento e caixa',p.mensal?'Por dia • deslize para ver todos os dias.':'Por mês • deslize para ver todos os meses.',grafColunas(atual.buckets,series))+
+    grafCard('Evolução do faturamento',p.mensal?'Vendas à vista + recebimentos por dia. Deslize para ver todos os dias.':'Vendas à vista + recebimentos por mês. Deslize para ver todos os meses.',grafColunas(atual.buckets,series))+
     grafCard('Comparativo de faturamento','Período anterior: '+formatBrDate(p.inicioAnt)+' a '+formatBrDate(p.fimAnt)+'. Períodos em andamento são comparados até o mesmo dia.',grafColunas(prevBuckets,compSeries)+grafComparacao(a,b))+
-    grafCard('Vendas à vista × crediário','Composição do faturamento, sem incluir pagamentos antigos.',grafBarras([['À vista',a.vista],['Crediário',a.crediario]],grafReais,GRAF_CORES.crediario))+
+    grafCard('Vendas à vista × crediário','Comparativo das vendas realizadas. O crediário novo é apenas informativo e não entra no faturamento.',grafBarras([['À vista',a.vista],['Crediário',a.crediario]],grafReais,GRAF_CORES.crediario))+
+    grafCard('Evolução das vendas no crediário','Novas vendas a prazo por '+(p.mensal?'dia':'mês')+'. Total do período: '+grafReais(a.crediario)+'. Não inclui recebimentos nem compõe o faturamento.',grafColunas(atual.buckets,[{key:'crediario',label:'Vendas no crediário',color:GRAF_CORES.crediario}]))+
     grafCard('Evolução dos recebimentos','Pagamentos do crediário por '+(p.mensal?'dia':'mês')+'.',grafColunas(atual.buckets,[{key:'receb',label:'Recebimentos',color:GRAF_CORES.receb}]))+
     grafCard('Formas de pagamento — vendas à vista','Valores agrupados pela forma registrada na venda; formas mistas não são rateadas.',grafBarras(grafRank(atual.formasVista),grafReais,GRAF_CORES.caixa))+
     grafCard('Formas de pagamento — recebimentos','Pagamentos válidos do crediário, por forma registrada.',grafBarras(grafRank(atual.formasReceb),grafReais,GRAF_CORES.receb))+
-    grafCard('Desempenho por dia da semana','Média de faturamento por ocorrência de cada dia no período, inclusive dias sem vendas.',grafBarras(atual.semana.map(s=>[s.label,s.dias?s.valor/s.dias:0]),grafReais,GRAF_CORES.vendas))+
+    grafCard('Desempenho por dia da semana','Média de entradas (vendas à vista + recebimentos) por ocorrência de cada dia no período, inclusive dias sem movimento.',grafBarras(atual.semana.map(s=>[s.label,s.dias?s.valor/s.dias:0]),grafReais,GRAF_CORES.vendas))+
     grafCard('10 produtos mais vendidos','Quantidade de unidades nos itens registrados nas vendas.'+(atual.itensSemDados?' '+atual.itensSemDados+' venda(s) sem itens detalhados.':''),grafBarras(grafRank(atual.produtos).slice(0,10),fmtQtd,GRAF_CORES.crediario))+
-    '<div class="card small muted">Faturamento = vendas à vista + crediário. Entradas = vendas à vista + recebimentos. Os indicadores não representam lucro e não incluem despesas. Vendas e recebimentos são classificados pela data registrada; o histórico depende dos dados disponíveis na planilha.</div>';
+    '<div class="card small muted">Faturamento = vendas à vista + recebimentos do crediário na data do pagamento. Novas vendas a prazo não entram no faturamento; são exibidas separadamente apenas para análise. Os indicadores não representam lucro e não incluem despesas. Vendas e recebimentos são classificados pela data registrada; o histórico depende dos dados disponíveis na planilha.</div>';
 }
 function atualizarGraficosSeguro(){
   if(!document.getElementById('graficoView').classList.contains('active'))return;
