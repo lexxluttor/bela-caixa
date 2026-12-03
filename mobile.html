@@ -144,8 +144,8 @@
       <button class="tab" data-view="produtosView">Produtos</button>
       <button class="tab" data-view="graficoView">Gráficos</button>
     </div>
-    <div class="status" id="statusSync">Carregando... · v7</div>
-    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v7)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
+    <div class="status" id="statusSync">Carregando... · v8</div>
+    <details class="small muted" style="margin-top:4px"><summary>Conferir dados da planilha (v8)</summary><div id="mobileDiagDados">Aguardando leitura válida.</div></details>
   </div>
 
   <section class="view active" id="caixaView">
@@ -440,7 +440,7 @@ async function carregarDados(){
         ' | Vendas: '+DATA.vendas.length+' | Créditos: '+DATA.cobrancas.length+
         ' | Pagamentos: '+DATA.recebimentos.length;
     }
-    openStatuses('Atualizado com sucesso · v7',false);
+    openStatuses('Atualizado com sucesso · v8',false);
   }catch(err){
     if(requestId!==MOBILE_REQUEST_ID) return;
     console.error(err);
@@ -1732,6 +1732,37 @@ function grafComparacao(a,b){
   const rows=[['Faturamento','caixa'],['Vendas à vista','vista'],['Recebimentos','receb'],['Novo crediário (informativo)','crediario'],['Quantidade de vendas','qtd']];
   return '<div class="table-wrap"><table><thead><tr><th>Indicador</th><th>Atual</th><th>Anterior</th><th>Variação</th></tr></thead><tbody>'+rows.map(([label,k])=>'<tr><td>'+label+'</td><td class="num">'+escapeHtml(k==='qtd'?String(a[k]):grafReais(a[k]))+'</td><td class="num">'+escapeHtml(k==='qtd'?String(b[k]):grafReais(b[k]))+'</td><td>'+grafDelta(a[k],b[k])+'</td></tr>').join('')+'</tbody></table></div>';
 }
+function grafPeriodoMesmoMesAnterior(ano,mes,fim){
+  const anterior=ano-1;
+  const mm=String(mes).padStart(2,'0');
+  const diasAtual=new Date(ano,mes,0).getDate();
+  const diasAnterior=new Date(anterior,mes,0).getDate();
+  const diaFim=Number(fim.slice(8,10));
+  const limite=diaFim===diasAtual?diasAnterior:Math.min(diaFim,diasAnterior);
+  return {inicio:anterior+'-'+mm+'-01',fim:anterior+'-'+mm+'-'+String(limite).padStart(2,'0'),mensal:true};
+}
+function grafParearAnoAnterior(atual,ant,mensal){
+  const chave=b=>mensal?b.key.slice(8,10):b.key.slice(5,7);
+  const mapa=new Map(ant.map(b=>[chave(b),b.caixa]));
+  return atual.map(b=>({...b,anterior:mapa.get(chave(b))??0}));
+}
+function grafComparativoAnualMobile(atual,ant,ano,p,vendas,pagamentos){
+  const periodoAnt=p.mensal?grafPeriodoMesmoMesAnterior(ano,Number(p.inicio.slice(5,7)),p.fim):{inicio:p.inicioAnt,fim:p.fimAnt,mensal:false};
+  const anterior=p.mensal?grafAgrega(vendas,pagamentos,periodoAnt):ant;
+  const prefix=p.mensal?periodoAnt.inicio.slice(0,7):String(ano-1)+'-';
+  const temHistorico=vendas.some(v=>grafData(v).startsWith(prefix))||pagamentos.some(v=>grafData(v).startsWith(prefix));
+  const a=atual.total.caixa,b=anterior.total.caixa;
+  const comparacao=grafParearAnoAnterior(atual.buckets,anterior.buckets,p.mensal);
+  const series=[{key:'caixa',label:String(ano),color:GRAF_CORES.caixa},{key:'anterior',label:String(ano-1),color:GRAF_CORES.anterior}];
+  const rows=p.mensal?[]:comparacao;
+  const linha=(label,x,y)=>'<tr><td>'+escapeHtml(label)+'</td><td class="num">'+escapeHtml(grafReais(x))+'</td><td class="num">'+(temHistorico?escapeHtml(grafReais(y)):'—')+'</td><td>'+(temHistorico?grafDelta(x,y):'Sem histórico')+'</td></tr>';
+  const tabela='<div class="table-wrap"><table><thead><tr><th>Período</th><th>'+ano+'</th><th>'+(ano-1)+'</th><th>Variação</th></tr></thead><tbody>'+rows.map(m=>linha(m.label,m.caixa,m.anterior)).join('')+linha('Total',a,b)+'</tbody></table></div>';
+  const titulo=p.mensal?'Comparativo com o mesmo mês do ano anterior':'Comparativo mês a mês com o ano anterior';
+  const nota=ano+' × '+(ano-1)+' • '+formatBrDate(p.inicio)+' a '+formatBrDate(p.fim)+' versus '+formatBrDate(periodoAnt.inicio)+' a '+formatBrDate(periodoAnt.fim)+'. Faturamento = vendas à vista + recebimentos.';
+  const grafico=temHistorico?grafColunas(comparacao,series):'<div class="empty">Não há registros do período correspondente no histórico disponível.</div>';
+  return grafCard(titulo,nota,grafico+tabela+'<p class="graph-note" style="margin-top:10px">Períodos em andamento são comparados até o dia correspondente. Resultados dependem do histórico disponível na planilha.</p>');
+}
+
 function renderGraficosMobile(){
   const root=document.getElementById('grafConteudoMobile');
   if(!root)return;
@@ -1773,7 +1804,8 @@ function renderGraficosMobile(){
   root.innerHTML='<div class="grid cards" style="margin-bottom:12px">'+cards+'</div>'+
     grafCard('Evolução do faturamento',p.mensal?'Vendas à vista + recebimentos por dia. Deslize para ver todos os dias.':'Vendas à vista + recebimentos por mês. Deslize para ver todos os meses.',grafColunas(atual.buckets,series))+
     grafLucroMobile(atual,p)+
-    grafCard('Comparativo de faturamento','Período anterior: '+formatBrDate(p.inicioAnt)+' a '+formatBrDate(p.fimAnt)+'. Períodos em andamento são comparados até o mesmo dia.',grafColunas(prevBuckets,compSeries)+grafComparacao(a,b))+
+    (p.mensal?grafCard('Comparativo de faturamento com o mês anterior','Período anterior: '+formatBrDate(p.inicioAnt)+' a '+formatBrDate(p.fimAnt)+'. Períodos em andamento são comparados até o mesmo dia.',grafColunas(prevBuckets,compSeries)+grafComparacao(a,b)):'')+
+    grafComparativoAnualMobile(atual,ant,ano,p,vendas,pagamentos)+
     grafCard('Vendas à vista × crediário','Comparativo das vendas realizadas. O crediário novo é apenas informativo e não entra no faturamento.',grafBarras([['À vista',a.vista],['Crediário',a.crediario]],grafReais,GRAF_CORES.crediario))+
     grafCard('Evolução das vendas no crediário','Novas vendas a prazo por '+(p.mensal?'dia':'mês')+'. Total do período: '+grafReais(a.crediario)+'. Não inclui recebimentos nem compõe o faturamento.',grafColunas(atual.buckets,[{key:'crediario',label:'Vendas no crediário',color:GRAF_CORES.crediario}]))+
     grafCard('Evolução dos recebimentos','Pagamentos do crediário por '+(p.mensal?'dia':'mês')+'.',grafColunas(atual.buckets,[{key:'receb',label:'Recebimentos',color:GRAF_CORES.receb}]))+
