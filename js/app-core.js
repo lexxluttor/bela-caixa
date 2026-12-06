@@ -3873,7 +3873,7 @@ function nfceStatusInfo(v){
   }
 
   // A resposta fiscal atual prevalece sobre um rótulo antigo salvo no navegador.
-  if(raw.indexOf('autoriz') >= 0 || cStat === '100' || prot){
+  if(cStat === '100' || cStat === '150' || (!cStat && /^(autorizada|autorizado|authorized)$/.test(raw.trim()))){
     return {classe:'autorizada', label:'AUTORIZADA', icone:'🟢', cor:'var(--green)', detalhe: prot ? 'Protocolo: '+prot : ''};
   }
 
