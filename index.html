@@ -2034,6 +2034,7 @@ document.addEventListener('DOMContentLoaded',function(){
    Não altera a emissão individual: usa window.emitirNfceCaixa(vid) já existente. */
 (function(){
   var cachePendentes = [];
+  var loteEmAndamento = false;
 
   function el(id){ return document.getElementById(id); }
 
@@ -2079,7 +2080,7 @@ document.addEventListener('DOMContentLoaded',function(){
   function temNotaValida(v){
     if(!v) return false;
     var st = statusNfce(v);
-    return st === 'autorizada' || String(v.nfce_cstat || '') === '100';
+    return !st.includes('cancel') && (st === 'autorizada' || ['100','150'].includes(String(v.nfce_cstat || '').trim()));
   }
 
   window.temDadosNfce = function(v){
@@ -2093,7 +2094,7 @@ document.addEventListener('DOMContentLoaded',function(){
   };
 
   function nfcePendente(v){
-    if(!v || temNotaValida(v)) return false;
+    if(!v || temNotaValida(v) || statusNfce(v).includes('cancel')) return false;
     var st = statusNfce(v);
     return v.nfce_pendente_reenvio === true ||
       st === 'pendente_transmissao' ||
@@ -2151,7 +2152,7 @@ document.addEventListener('DOMContentLoaded',function(){
     return vendas.filter(function(v){
       if(!v || !v.id) return false;
       if(dataVendaISO(v) !== data) return false;
-      if(temNotaValida(v)) return false;
+      if(temNotaValida(v) || statusNfce(v).includes('cancel')) return false;
       if(window.temDadosNfce(v) && !nfcePendente(v)) return false;
       if(forma !== 'todas' && formaVenda(v) !== forma) return false;
       return true;
@@ -2173,6 +2174,7 @@ document.addEventListener('DOMContentLoaded',function(){
   };
 
   window.emitirNfceLotePendentes = async function(){
+    if(loteEmAndamento) return;
     cachePendentes = localizarPendentes();
     renderLista(cachePendentes);
 
@@ -2191,31 +2193,42 @@ document.addEventListener('DOMContentLoaded',function(){
 
     var ok = 0;
     var falhas = 0;
+    var ignoradas = 0;
     var resumo = el('nfce-lote-resumo');
-
-    for(var i=0; i<cachePendentes.length; i++){
-      var venda = cachePendentes[i];
-      try{
-        if(resumo) resumo.textContent = 'Emitindo ' + (i+1) + ' de ' + cachePendentes.length + '...';
-        if(window.temDadosNfce(venda) && typeof window.reenviarNfceCaixa === 'function'){
-          await window.reenviarNfceCaixa(venda.id);
-        }else{
-          await window.emitirNfceCaixa(venda.id);
-        }
-        var vendasAtualizadas = DB.get('vendas') || [];
-        var atual = vendasAtualizadas.find(function(x){ return String(x.id) === String(venda.id); });
-        if(temNotaValida(atual)) ok++; else falhas++;
-      }catch(e){
-        falhas++;
+    var fila = cachePendentes.slice();
+    var controles = Array.from(document.querySelectorAll('#mo-nfce-lote button, #nfce-lote-data, #nfce-lote-forma'));
+    var estados = controles.map(function(c){ return c.disabled; });
+    loteEmAndamento = true;
+    controles.forEach(function(c){ c.disabled = true; });
+    try{
+      for(var i=0; i<fila.length; i++){
+        var venda = fila[i];
+        try{
+          var atual = (DB.get('vendas') || []).find(function(x){ return String(x.id) === String(venda.id); });
+          if(!atual){ falhas++; continue; }
+          if(temNotaValida(atual) || statusNfce(atual).includes('cancel')){ ignoradas++; continue; }
+          if(resumo) resumo.textContent = 'Processando ' + (i+1) + ' de ' + fila.length + '...';
+          if(window.temDadosNfce(atual) && typeof window.reenviarNfceCaixa === 'function'){
+            await window.reenviarNfceCaixa(atual.id, {lote:true});
+          }else{
+            await window.emitirNfceCaixa(atual.id);
+          }
+          atual = (DB.get('vendas') || []).find(function(x){ return String(x.id) === String(venda.id); });
+          if(temNotaValida(atual)) ok++; else falhas++;
+        }catch(e){ falhas++; console.error('NFC-e lote:', venda.id, e); }
       }
+    }finally{
+      loteEmAndamento = false;
+      controles.forEach(function(c,j){ c.disabled = estados[j]; });
+      cachePendentes = localizarPendentes();
+      renderLista(cachePendentes);
+      var resultado = 'Lote finalizado. Autorizadas: ' + ok + '. Falhas/pendentes: ' + falhas + '. Ignoradas: ' + ignoradas + '.';
+      if(resumo) resumo.textContent = resultado;
+      if(typeof toast === 'function') toast(resultado, falhas ? undefined : 'ok');
+      try{ renderCaixa(); }catch(e){}
+      try{ renderVendas(); }catch(e){}
+      try{ renderDash(); }catch(e){}
     }
-
-    cachePendentes = localizarPendentes();
-    renderLista(cachePendentes);
-    if(typeof toast === 'function') toast('✅ Lote finalizado. Emitidas: ' + ok + '. Falhas/pendentes: ' + falhas + '.', ok ? 'ok' : undefined);
-    try{ renderCaixa(); }catch(e){}
-    try{ renderVendas(); }catch(e){}
-    try{ renderDash(); }catch(e){}
   };
 })();
 </script>
@@ -2395,14 +2408,13 @@ document.addEventListener('DOMContentLoaded',function(){
     var nfce = (data && data.nfce) || {};
     var idNota = String(nfce.id || vendas[idx].nfce_id || vid);
     var base = apiBase();
-    var status = String(
-      nfce.status ||
-      (nfce.autorizado ? 'autorizada' : '') ||
-      (nfce.pendente_reenvio ? 'pendente_transmissao' : '') ||
-      (nfce.cStat ? 'rejeitada' : '') ||
-      vendas[idx].nfce_status ||
-      'emitida_homologacao'
-    );
+    var statusRecebido = String(nfce.status || '').trim().toLowerCase();
+    var cstat = String(nfce.cStat || '').trim();
+    var cancelada = nfce.cancelado === true || nfce.cancelada === true || statusRecebido === 'cancelada';
+    var autorizada = !cancelada && (['100','150'].includes(cstat) || statusRecebido === 'autorizada');
+    var status = cancelada ? 'cancelada' : autorizada ? 'autorizada' :
+      statusRecebido === 'rejeitada' ? 'rejeitada' :
+      (statusRecebido || 'pendente_transmissao');
 
     vendas[idx].nfce_id = idNota;
     vendas[idx].nfce_status = status;
@@ -2414,9 +2426,9 @@ document.addEventListener('DOMContentLoaded',function(){
     vendas[idx].nfce_cstat = nfce.cStat || '';
     vendas[idx].nfce_xmotivo = nfce.xMotivo || '';
     vendas[idx].nfce_protocolo = nfce.nProt || '';
-    vendas[idx].nfce_autorizada = !!nfce.autorizado;
+    vendas[idx].nfce_autorizada = autorizada;
     vendas[idx].nfce_transmitida = !!nfce.transmitido;
-    vendas[idx].nfce_pendente_reenvio = !!nfce.pendente_reenvio;
+    vendas[idx].nfce_pendente_reenvio = !autorizada && !cancelada;
     vendas[idx].nfce_erro_comunicacao = !!nfce.erro_comunicacao;
     vendas[idx].nfce_tentativas = Number(nfce.tentativas_sefaz || vendas[idx].nfce_tentativas || 0);
     vendas[idx].nfce_data = new Date().toISOString();
@@ -2471,21 +2483,25 @@ document.addEventListener('DOMContentLoaded',function(){
         );
       }
 
-      if(typeof toast==='function') toast('✅ NFC-e autorizada com sucesso!','ok');
+      var atual = acharVenda(vid);
+      if(typeof toast==='function') {
+        if(atual && atual.nfce_autorizada === true) toast('✅ NFC-e autorizada com sucesso!','ok');
+        else toast('⚠️ NFC-e sem confirmação de autorização. Consulte o status antes de reenviar.');
+      }
     }catch(err){
       if(typeof toast==='function') toast('❌ ' + (err.message || 'Erro ao emitir NFC-e.'));
     }
   };
 
 
-  window.reenviarNfceCaixa = async function(vid){
+  window.reenviarNfceCaixa = async function(vid, opcoes){
     try{
       var venda = acharVenda(vid);
       if(!venda){
         throw new Error('Venda não encontrada.');
       }
 
-      if(!confirm('Reenviar esta mesma NFC-e para a SEFAZ? O número e a chave serão preservados.')){
+      if(!(opcoes && opcoes.lote === true) && !confirm('Reenviar esta mesma NFC-e para a SEFAZ? O número e a chave serão preservados.')){
         return;
       }
 
@@ -2504,6 +2520,9 @@ document.addEventListener('DOMContentLoaded',function(){
         throw new Error('Resposta inválida da API.');
       }
 
+      if(!data || (!resp.ok && !data.cStat && !data.status && !data.nfce)) {
+        throw new Error((data && (data.xMotivo || data.error)) || 'Falha de comunicação no reenvio.');
+      }
       salvarRetornoNota(vid, {
         ok: data && data.ok,
         nfce: Object.assign({
@@ -2512,7 +2531,7 @@ document.addEventListener('DOMContentLoaded',function(){
           chave: venda.nfce_chave || '',
           xml_url: venda.nfce_xml_url || '',
           pdf_url: venda.nfce_pdf_url || ''
-        }, data || {})
+        }, data || {}, (data && data.nfce) || {})
       });
 
       try{ renderCaixa(); }catch(e){}
@@ -2523,7 +2542,11 @@ document.addEventListener('DOMContentLoaded',function(){
         throw new Error((data && (data.xMotivo || data.error)) || 'Falha ao reenviar NFC-e.');
       }
 
-      if(typeof toast === 'function') toast('✅ NFC-e autorizada no reenvio!','ok');
+      var atual = acharVenda(vid);
+      if(typeof toast==='function') {
+        if(atual && atual.nfce_autorizada === true) toast('✅ NFC-e autorizada no reenvio!','ok');
+        else toast('⚠️ Reenvio sem confirmação de autorização. Consulte o status.');
+      }
     }catch(err){
       if(typeof toast === 'function') toast('❌ ' + (err.message || 'Erro ao reenviar NFC-e.'));
     }
@@ -2545,18 +2568,14 @@ document.addEventListener('DOMContentLoaded',function(){
     var status = String(
       resumo.status || data.status || ''
     ).toLowerCase();
-    var autorizada = resumo.autorizada === true ||
-      data.autorizada === true ||
-      cStat === '100' ||
-      !!protocolo ||
-      status.indexOf('autoriz') >= 0;
+    var autorizada = ['100','150'].includes(cStat) || status === 'autorizada';
     var cancelada = resumo.cancelada === true ||
       data.cancelada === true ||
       cancel.cancelado === true ||
       cStat === '101' ||
       cStat === '135' ||
       cStat === '155' ||
-      status.indexOf('cancel') >= 0;
+      status === 'cancelada';
 
     return {
       id: resumo.id || data.id || '',
