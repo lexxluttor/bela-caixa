@@ -5409,6 +5409,8 @@ async function cancelarVenda(vid){
       return false;
     }
     if(!confirm('Cancelar venda de '+R(v.total)+' de '+v.cliNome+'?\nEsta ação não pode ser desfeita!')) return false;
+    toast('Cancelando venda...','info');
+    await new Promise(function(resolve){setTimeout(resolve,50);});
     var creditos=DB.get('creditos')||[];
     var fiados=DB.get('fiados');
     var pagamentos=DB.get('pagamentos')||[];
@@ -5420,9 +5422,9 @@ async function cancelarVenda(vid){
     registrarDeletedLote('creditos',Array.isArray(fiados)?fiados.filter(vinculado):[]);
     registrarDeletedLote('pagamentos',pagamentos.filter(pagamentoVinculado));
     DB.set('vendas',vendas.filter(function(x){return !x || String(x.id)!==id;}));
-    DB.set('creditos',creditos.filter(function(x){return !vinculado(x);}));
-    if(Array.isArray(fiados)) DB.set('fiados',fiados.filter(function(x){return !vinculado(x);}));
-    DB.set('pagamentos',pagamentos.filter(function(x){return !pagamentoVinculado(x);}));
+    if(creditos.some(vinculado)) DB.set('creditos',creditos.filter(function(x){return !vinculado(x);}));
+    if(Array.isArray(fiados) && fiados.some(vinculado)) DB.set('fiados',fiados.filter(function(x){return !vinculado(x);}));
+    if(pagamentos.some(pagamentoVinculado)) DB.set('pagamentos',pagamentos.filter(function(x){return !pagamentoVinculado(x);}));
     ajustarEstoqueVenda(v.itens||[],'somar');
     if(idb) await window.BelaIDBBridge.flush();
   }catch(e){
@@ -5434,15 +5436,11 @@ async function cancelarVenda(vid){
     bmCancelamentoEmAndamento = false;
   }
   try{fMd('mo-vdet');}catch(e){}
-  try{renderProds();}catch(e){}
-  try{renderPGrid();}catch(e){}
-  try{renderCaixa();}catch(e){}
-  try{renderCrediario();}catch(e){}
-  try{renderRecebPainel();}catch(e){}
-  try{renderCobranca();}catch(e){}
-  try{renderVendas();}catch(e){}
-  try{renderRel();}catch(e){}
-  try{renderDash();}catch(e){}
+  try{
+    var pg = document.querySelector('.pg.on');
+    var render = pg && ({'pg-produtos':renderProds,'pg-venda':renderPGrid,'pg-caixa':renderCaixa,'pg-crediario':renderCrediario,'pg-receb':renderRecebPainel,'pg-cobranca':renderCobranca,'pg-vendas':renderVendas,'pg-relatorio':renderRel,'pg-dash':renderDash})[pg.id];
+    if(render) render();
+  }catch(e){console.error('Falha ao atualizar tela após cancelamento',e);}
   toast('🚫 Venda cancelada!','ok');
   return true;
 }
