@@ -298,6 +298,19 @@ function normalizarProduto(p) {
   };
 }
 
+function lerPagamentosVendaSync_(v) {
+  let lista = safeParseJson(v.pagamentos_json, null);
+  if (!Array.isArray(lista) || !lista.length) lista = v.pagamentos;
+  if (!Array.isArray(lista) || !lista.length) return [];
+  const pagamentos = lista.map(p => ({
+    forma: normalizarFormaPagamento_(p && p.forma),
+    valor: numeroSeguro(p && p.valor)
+  }));
+  if (pagamentos.some(p => !["pix", "dinheiro", "debito", "credito"].includes(p.forma) || p.valor <= 0)) return [];
+  const soma = pagamentos.reduce((t, p) => t + Math.round(p.valor * 100), 0);
+  return soma === Math.round(numeroSeguro(v.total) * 100) ? pagamentos : [];
+}
+
 function normalizarVenda(v) {
   // Opção 1: a aba vendas guarda somente dados da venda.
   // Dados de vendedor/comissão ficam exclusivamente nas abas vendedores,
@@ -309,6 +322,8 @@ function normalizarVenda(v) {
     forma_pagamento: normalizarFormaPagamento_(v.forma_pagamento || v.forma || ""),
     total: numeroSeguro(v.total),
     itens_json: JSON.stringify(safeParseJson(v.itens_json, v.itens || [])),
+    pagamentos_json: normalizarFormaPagamento_(v.forma_pagamento || v.forma) === "dividido"
+      ? JSON.stringify(lerPagamentosVendaSync_(v)) : "",
     data: v.data || v.createdAt || agoraISO(),
     createdAt: v.createdAt || v.data || agoraISO(),
     updatedAt: v.updatedAt || agoraISO()
@@ -481,6 +496,7 @@ function normalizarVendaRestauracao(v) {
     total: numeroSeguro(v.total),
     itens_json: typeof v.itens_json === "string" ? v.itens_json : JSON.stringify(itens),
     itens,
+    pagamentos: lerPagamentosVendaSync_(v),
     data: v.data || v.createdAt || "",
     createdAt: v.createdAt || v.data || "",
     updatedAt: v.updatedAt || v.createdAt || v.data || ""
