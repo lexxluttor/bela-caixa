@@ -224,19 +224,19 @@
     _dbSetOriginal = DB.set;
     DB.set = function(k,v){
       if(k === 'vendas' && Array.isArray(v) && _marcandoVendaAtual){
-        var alterou = false;
+        var novasComissoes = [];
         v = v.map(function(venda){
           var antes = venda && (venda.vendedor_id || venda.vendedorId);
           var nova = enriquecerVenda(venda);
           var depois = nova && (nova.vendedor_id || nova.vendedorId);
-          if(!antes && depois) alterou = true;
+          if(!antes && depois) novasComissoes.push(nova);
           return nova;
         });
         var ret = _dbSetOriginal.call(DB,k,v);
-        if(alterou){
+        if(novasComissoes.length){
           try{
-            v.forEach(function(venda){
-              if(venda && venda.vendedor_id) registrarComissaoDaVenda(venda);
+            novasComissoes.forEach(function(venda){
+              registrarComissaoDaVenda(venda);
             });
           }catch(e){}
         }
