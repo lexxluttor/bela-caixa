@@ -392,9 +392,14 @@ function installDeleteSyncHooks(){
     var origCancelVenda = window.cancelarVenda;
     if(typeof origCancelVenda === 'function' && !origCancelVenda._syncWrappedDelete){
       var wrappedCancelVenda = function(id){
-        markDeleted('vendas', id);
-        markDeleted('fiados', id);
-        return origCancelVenda.apply(this, arguments);
+        // A exclusao so pode ser marcada depois da confirmacao e persistencia.
+        var ret = origCancelVenda.apply(this, arguments);
+        return Promise.resolve(ret).then(function(ok){
+          if(ok === true && !legacySyncDisabled_()){
+            try{markDeleted('vendas', id);}catch(e){console.error('Falha na marcação legada da venda',e);}
+          }
+          return ok;
+        });
       };
       wrappedCancelVenda._syncWrappedDelete = true;
       window.cancelarVenda = wrappedCancelVenda;

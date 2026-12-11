@@ -5386,39 +5386,54 @@ function pedirSenhaCancelar(){
   pedirSenha(function(){ cancelarVenda(vid); });
 }
 
-function cancelarVenda(vid){
-  var vendas=DB.get('vendas');
-  var v=vendas.find(function(x){return x.id===vid;});
-  if(!v){toast('⚠️ Venda não encontrada!');return;}
-  if(!confirm('Cancelar venda de '+R(v.total)+' de '+v.cliNome+'?\nEsta ação não pode ser desfeita!')){return;}
-
-  ajustarEstoqueVenda(v.itens || [], 'somar');
-
-  var creditosRem = (DB.get('creditos')||[]).filter(function(c){ return String(c.vid||'')===String(vid); });
-  var fiadosRem = Array.isArray(DB.get('fiados')) ? (DB.get('fiados')||[]).filter(function(f){ return String(f.vid||'')===String(vid); }) : [];
-  var pagamentosRem = (DB.get('pagamentos')||[]).filter(function(p){
-    var pvid=String(p.vid || p.venda_id || '');
-    return pvid===String(vid);
-  });
-
-  registrarDeletedStore('vendas', v);
-  registrarDeletedLote('creditos', creditosRem);
-  registrarDeletedLote('creditos', fiadosRem);
-  registrarDeletedLote('pagamentos', pagamentosRem);
-
-  DB.set('vendas', vendas.filter(function(x){return x.id!==vid;}));
-  DB.set('creditos', (DB.get('creditos')||[]).filter(function(c){ return String(c.vid||'')!==String(vid); }));
-  if(Array.isArray(DB.get('fiados'))){
-    DB.set('fiados', (DB.get('fiados')||[]).filter(function(f){ return String(f.vid||'')!==String(vid); }));
+var bmCancelamentoEmAndamento = false;
+var bmCancelamentoFalhou = false;
+async function cancelarVenda(vid){
+  if(bmCancelamentoFalhou){toast('⚠️ Cancelamento bloqueado: confira os dados antes de tentar novamente.');return false;}
+  if(bmCancelamentoEmAndamento){toast('⚠️ Já existe um cancelamento em andamento.');return false;}
+  var id = String(vid == null ? '' : vid);
+  if(!id){toast('⚠️ Venda não encontrada!');return false;}
+  bmCancelamentoEmAndamento = true;
+  var iniciouGravacao = false;
+  try{
+    var idb = window.BELA_CAIXA_STORAGE_MODE === 'indexeddb';
+    if(idb){
+      if(!bmUsarIndexedDB_()) throw new Error('IndexedDB não está pronto.');
+      await window.BelaIDBBridge.flush();
+    }
+    var vendas = DB.get('vendas') || [];
+    var v = vendas.find(function(x){return x && String(x.id)===id;});
+    if(!v){toast('⚠️ Venda não encontrada!');return false;}
+    if(vendaPossuiNfceBM(v)){
+      toast('⚠️ Venda com registro fiscal. Confira o cancelamento da NFC-e no fluxo fiscal antes de excluir a venda.');
+      return false;
+    }
+    if(!confirm('Cancelar venda de '+R(v.total)+' de '+v.cliNome+'?\nEsta ação não pode ser desfeita!')) return false;
+    var creditos=DB.get('creditos')||[];
+    var fiados=DB.get('fiados');
+    var pagamentos=DB.get('pagamentos')||[];
+    function vinculado(x){return x && String(x.vid||'')===id;}
+    function pagamentoVinculado(x){return x && String(x.vid||x.venda_id||'')===id;}
+    iniciouGravacao = true;
+    registrarDeletedStore('vendas',v);
+    registrarDeletedLote('creditos',creditos.filter(vinculado));
+    registrarDeletedLote('creditos',Array.isArray(fiados)?fiados.filter(vinculado):[]);
+    registrarDeletedLote('pagamentos',pagamentos.filter(pagamentoVinculado));
+    DB.set('vendas',vendas.filter(function(x){return !x || String(x.id)!==id;}));
+    DB.set('creditos',creditos.filter(function(x){return !vinculado(x);}));
+    if(Array.isArray(fiados)) DB.set('fiados',fiados.filter(function(x){return !vinculado(x);}));
+    DB.set('pagamentos',pagamentos.filter(function(x){return !pagamentoVinculado(x);}));
+    ajustarEstoqueVenda(v.itens||[],'somar');
+    if(idb) await window.BelaIDBBridge.flush();
+  }catch(e){
+    if(iniciouGravacao) bmCancelamentoFalhou = true;
+    console.error('Falha no cancelamento da venda '+id,e);
+    toast(iniciouGravacao?'❌ Cancelamento não confirmado. Confira venda, estoque e débitos antes de repetir.':'❌ Não foi possível iniciar o cancelamento. Confira o armazenamento.');
+    return false;
+  }finally{
+    bmCancelamentoEmAndamento = false;
   }
-  DB.set('pagamentos', (DB.get('pagamentos')||[]).filter(function(p){
-    var pvid=String(p.vid || p.venda_id || '');
-    return pvid!==String(vid);
-  }));
-
-  limparDebitosOrfaos();
-
-  fMd('mo-vdet');
+  try{fMd('mo-vdet');}catch(e){}
   try{renderProds();}catch(e){}
   try{renderPGrid();}catch(e){}
   try{renderCaixa();}catch(e){}
@@ -5426,9 +5441,12 @@ function cancelarVenda(vid){
   try{renderRecebPainel();}catch(e){}
   try{renderCobranca();}catch(e){}
   try{renderVendas();}catch(e){}
+  try{renderRel();}catch(e){}
   try{renderDash();}catch(e){}
   toast('🚫 Venda cancelada!','ok');
+  return true;
 }
+
 
 function printVdet(){
   var vid=document.getElementById('vdet-id').value;
@@ -5554,8 +5572,9 @@ function verVendasCaixa(tipo){
 
 function pedirSenhaECancelar(vid){
   pedirSenha(function(){
-    cancelarVenda(vid);
-    try{fMd('mo-cx-vendas');}catch(e){}
+    Promise.resolve(cancelarVenda(vid)).then(function(ok){
+      if(ok === true){try{fMd('mo-cx-vendas');}catch(e){}}
+    }).catch(function(e){console.error('Falha no cancelamento',e);});
   });
 }
 
