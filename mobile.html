@@ -111,6 +111,7 @@
 #graficoView .graph-controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
 #graficoView .graph-controls label{font-size:12px;font-weight:700;color:var(--muted)}
 #graficoView .graph-controls select{margin-top:4px}
+#graficoView [hidden]{display:none!important}
 #graficoView .graph-legend{display:flex;gap:12px;flex-wrap:wrap;margin:10px 0;font-size:12px}
 #graficoView .graph-legend span{display:inline-flex;align-items:center;gap:5px}
 #graficoView .graph-swatch{width:10px;height:10px;border-radius:3px;display:inline-block}
@@ -184,8 +185,9 @@
       <div class="filter-row">
         <button class="fbtn active" type="button" data-gmode="mensal" aria-pressed="true">Mensal</button>
         <button class="fbtn" type="button" data-gmode="anual" aria-pressed="false">Anual</button>
+        <button class="fbtn" type="button" data-gmode="historico" aria-pressed="false">Histórico</button>
       </div>
-      <div class="graph-controls">
+      <div class="graph-controls" id="grafControlesMobile">
         <label>Ano<select id="grafAnoMobile" aria-label="Ano"></select></label>
         <label id="grafMesLabelMobile">Mês<select id="grafMesMobile" aria-label="Mês"></select></label>
       </div>
@@ -1763,9 +1765,117 @@ function grafComparativoAnualMobile(atual,ant,ano,p,vendas,pagamentos){
   return grafCard(titulo,nota,grafico+tabela+'<p class="graph-note" style="margin-top:10px">Períodos em andamento são comparados até o dia correspondente. Resultados dependem do histórico disponível na planilha.</p>');
 }
 
+/* Histórico de faturamento: referências mensais somente neste navegador, sem
+   sincronização e sem alteração de DATA, vendas, pagamentos ou outros gráficos. */
+const HISTORICO_CHAVE='bm_mobile_historico_faturamento_v1';
+let HISTORICO_MES=0,HISTORICO_ATE=0;
+function historicoValidar(obj,hoje){
+  if(!obj||obj.versao!==1||!Array.isArray(obj.meses)||!obj.meses.length||obj.meses.length>1200)
+    throw new Error('Arquivo inválido: selecione o histórico de faturamento em JSON.');
+  const meses=[],vistos=new Set();
+  for(const item of obj.meses){
+    const k=item?.mes,v=item?.centavos;
+    if(typeof k!=='string'||!/^20\d{2}-(0[1-9]|1[0-2])$/.test(k)||k>=hoje.slice(0,7)||!Number.isSafeInteger(v)||v<0||v>1000000000000||vistos.has(k))
+      throw new Error('Mês inválido, repetido, não encerrado ou com valor incorreto: '+String(k).slice(0,20));
+    vistos.add(k);meses.push({mes:k,centavos:v});
+  }
+  return {versao:1,meses:meses.sort((a,b)=>a.mes.localeCompare(b.mes))};
+}
+function historicoLer(hoje){
+  try{
+    const raw=localStorage.getItem(HISTORICO_CHAVE);
+    return {meses:raw?historicoValidar(JSON.parse(raw),hoje).meses:[],erro:''};
+  }catch(e){return {meses:[],erro:'Não foi possível ler o histórico salvo. Importe o arquivo novamente.'};}
+}
+function historicoMapa(vendas,pagamentos,referencias,hoje){
+  const fim=hoje.slice(0,7),mapa=new Map();
+  const somar=(r,valor)=>{
+    const mes=grafData(r).slice(0,7);
+    if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(mes)||mes>=fim)return;
+    const atual=mapa.get(mes)||{valor:0,fonte:'Sistema'};
+    atual.valor+=grafCentavos(valor);mapa.set(mes,atual);
+  };
+  for(const v of vendas)if(!isCrediarioVenda(v))somar(v,v.total??v.val??v.valor);
+  for(const p of pagamentos)somar(p,p.valor??p.val);
+  // O total mensal do caderno é referência de um mês fechado; nunca o some
+  // aos movimentos do sistema do mesmo mês (eles podem cobrir apenas parte dele).
+  for(const r of referencias)if(r.mes<fim)mapa.set(r.mes,{valor:r.centavos,fonte:'Histórico'});
+  return mapa;
+}
+function historicoResumo(mapa,ano,ate){
+  const meses=Array.from({length:ate},(_,i)=>mapa.get(ano+'-'+pad2(i+1)));
+  const presentes=meses.filter(Boolean),valor=presentes.reduce((s,r)=>s+r.valor,0);
+  const fontes=[...new Set(presentes.map(r=>r.fonte))].join(' + ');
+  return {valor:presentes.length?valor:null,qtd:presentes.length,completo:presentes.length===ate,fonte:fontes};
+}
+function historicoBarras(rows,periodoCompleto){
+  const max=Math.max(1,...rows.map(r=>Math.abs(r.valor??0)));
+  return rows.map((r,i)=>{
+    const prev=rows[i-1],comparavel=r.completo&&prev?.completo&&prev.ano===r.ano-1&&prev.valor!==null;
+    const info=r.valor===null?'Sem dados':r.fonte+(!r.completo?' • parcial, '+r.qtd+'/'+periodoCompleto+' meses':'');
+    return '<div class="graph-line"><div class="graph-line-head"><span><b>'+r.ano+'</b> <small class="muted">'+escapeHtml(info)+'</small></span><strong>'+(r.valor===null?'—':escapeHtml(grafReais(r.valor)))+'</strong></div>'+
+      (r.valor===null?'':'<div class="graph-track"><div class="graph-fill" style="width:'+Math.min(100,Math.abs(r.valor)/max*100)+'%;background:'+(r.valor<0?'var(--danger)':r.completo?GRAF_CORES.caixa:GRAF_CORES.anterior)+'"></div></div>')+
+      (comparavel?'<div class="small" style="margin-top:4px">'+grafDelta(r.valor,prev.valor)+' vs. '+prev.ano+'</div>':'')+'</div>';
+  }).join('');
+}
+function grafHistoricoMobile(root){
+  const hoje=todayStr(),anoAtual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7));
+  const salvo=historicoLer(hoje);
+  const mapa=historicoMapa(MOBILE_LAST_OK?vendasValidasMobile():[],MOBILE_LAST_OK?pagamentosSaldoMobile():[],salvo.meses,hoje);
+  const anos=[...new Set([anoAtual,...Array.from(mapa.keys(),k=>Number(k.slice(0,4)))])].sort((a,b)=>a-b);
+  if(!HISTORICO_MES)HISTORICO_MES=mesAtual===1?12:mesAtual-1;
+  if(!HISTORICO_ATE)HISTORICO_ATE=mesAtual===1?12:mesAtual-1;
+  const options=valor=>GRAF_MESES.map((m,i)=>'<option value="'+(i+1)+'"'+(valor===i+1?' selected':'')+'>'+m+'</option>').join('');
+  const mensal=anos.map(ano=>{
+    const r=mapa.get(ano+'-'+pad2(HISTORICO_MES));
+    return {ano,valor:r?.valor??null,fonte:r?.fonte||'',qtd:r?1:0,completo:!!r};
+  });
+  const anual=anos.map(ano=>({ano,...historicoResumo(mapa,ano,12)}));
+  const acumulado=anos.map(ano=>{
+    const r=historicoResumo(mapa,ano,HISTORICO_ATE);
+    return {ano,...r,valor:r.completo?r.valor:null};
+  });
+  root.innerHTML='<div class="card"><h3>Referências históricas</h3><p class="graph-note">Apenas faturamento total (à vista + recebimentos). Nenhum valor é lançado na planilha ou no caixa. O arquivo importado fica somente neste navegador. Guarde uma cópia para restaurar se limpar os dados do aplicativo.</p>'+
+    '<div class="small muted">'+(salvo.meses.length?salvo.meses.length+' meses históricos importados.':'Nenhum histórico importado.')+(salvo.erro?' '+escapeHtml(salvo.erro):'')+(!MOBILE_LAST_OK?' A planilha ainda não foi lida nesta sessão.':'')+'</div>'+
+    '<div class="actions"><button class="btn light" id="histImportar" type="button">Importar histórico</button><input type="file" id="histArquivo" accept=".json,application/json" hidden>'+(salvo.meses.length?'<button class="btn light" id="histExcluir" type="button">Remover histórico local</button>':'')+'</div><p id="histStatus" role="status" class="small muted" style="margin:8px 0 0"></p></div>'+
+    grafCard('Mesmo mês nos anos anteriores','Somente meses encerrados. O mês em andamento não é comparado com um mês completo.',
+      '<label class="small muted" for="histMes">Mês de referência</label><select id="histMes">'+options(HISTORICO_MES)+'</select>'+historicoBarras(mensal,1))+
+    grafCard('Faturamento anual','Totais dos meses disponíveis. Anos incompletos aparecem como parciais e não recebem percentual de crescimento anual.',historicoBarras(anual,12))+
+    grafCard('Acumulado no mesmo período','Compara janeiro até o mês escolhido, somente quando todos os meses desse intervalo estão disponíveis.',
+      '<label class="small muted" for="histAte">Acumulado até</label><select id="histAte">'+options(HISTORICO_ATE)+'</select>'+historicoBarras(acumulado,HISTORICO_ATE))+
+    '<div class="card small muted">Nos meses importados, vale o total histórico informado; nos demais, vale o faturamento registrado no sistema. Nenhum mês é contado duas vezes. Sem registros ou histórico, o mês é considerado sem dados, não zero. Os gráficos Mensal e Anual continuam usando somente a planilha.</div>';
+  const arquivo=document.getElementById('histArquivo'),status=document.getElementById('histStatus');
+  document.getElementById('histImportar').onclick=()=>arquivo.click();
+  arquivo.onchange=async()=>{
+    const file=arquivo.files?.[0];if(!file)return;
+    try{
+      if(file.size>1000000)throw new Error('Arquivo muito grande.');
+      const obj=historicoValidar(JSON.parse(await file.text()),todayStr());
+      if(salvo.meses.length&&!confirm('Substituir as referências históricas salvas neste navegador?'))return;
+      localStorage.setItem(HISTORICO_CHAVE,JSON.stringify(obj));
+      if(GRAF_MODO==='historico')grafHistoricoMobile(root);
+    }catch(e){status.textContent='Não importado: '+(e?.message||'erro ao ler ou salvar o arquivo.');}
+    finally{arquivo.value='';}
+  };
+  const excluir=document.getElementById('histExcluir');
+  if(excluir)excluir.onclick=()=>{
+    if(!confirm('Remover apenas o histórico importado deste navegador?'))return;
+    try{localStorage.removeItem(HISTORICO_CHAVE);grafHistoricoMobile(root);}
+    catch(e){status.textContent='Não foi possível remover o histórico.';}
+  };
+  document.getElementById('histMes').onchange=e=>{HISTORICO_MES=Number(e.target.value);grafHistoricoMobile(root);};
+  document.getElementById('histAte').onchange=e=>{HISTORICO_ATE=Number(e.target.value);grafHistoricoMobile(root);};
+}
+
 function renderGraficosMobile(){
   const root=document.getElementById('grafConteudoMobile');
   if(!root)return;
+  const historico=GRAF_MODO==='historico';
+  document.getElementById('grafControlesMobile').hidden=historico;
+  if(historico){
+    document.getElementById('grafPeriodoMobile').textContent='Comparativos de faturamento total • referências mensais';
+    grafHistoricoMobile(root);return;
+  }
   if(!MOBILE_LAST_OK){root.innerHTML='<div class="card empty">Aguardando uma leitura válida da planilha.</div>';return;}
   const hoje=todayStr(),anoAtual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7));
   const vendas=vendasValidasMobile(),pagamentos=pagamentosSaldoMobile();
