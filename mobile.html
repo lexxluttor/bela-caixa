@@ -126,6 +126,12 @@
 #graficoView details summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--brand-2);padding:8px 0}
 #graficoView .graph-up{color:var(--ok);font-weight:700}
 #graficoView .graph-down{color:var(--danger);font-weight:700}
+#graficoView .comp-chart svg{width:100%;min-width:540px;height:260px}
+#graficoView .comp-table th,#graficoView .comp-table td{white-space:nowrap}
+#graficoView .comp-table th:first-child,#graficoView .comp-table td:first-child{position:sticky;left:0;background:#fff;z-index:1;border-right:1px solid var(--line)}
+#graficoView .comp-table th:first-child{background:#faf6f4}
+#graficoView .comp-table .comp-atual{background:#fff1ee;color:var(--brand-2)}
+#graficoView .comp-row+.comp-row{border-top:1px solid var(--line);padding-top:10px}
 
   </style>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
@@ -186,6 +192,7 @@
         <button class="fbtn active" type="button" data-gmode="mensal" aria-pressed="true">Mensal</button>
         <button class="fbtn" type="button" data-gmode="anual" aria-pressed="false">Anual</button>
         <button class="fbtn" type="button" data-gmode="historico" aria-pressed="false">Histórico</button>
+        <button class="fbtn" type="button" data-gmode="comparativo" aria-pressed="false">Comparativo</button>
       </div>
       <div class="graph-controls" id="grafControlesMobile">
         <label>Ano<select id="grafAnoMobile" aria-label="Ano"></select></label>
@@ -1867,11 +1874,127 @@ function grafHistoricoMobile(root){
   document.getElementById('histAte').onchange=e=>{HISTORICO_ATE=Number(e.target.value);grafHistoricoMobile(root);};
 }
 
+/* Comparativo do ano corrente: leitura das mesmas referências locais,
+   sem novos registros, sem gravação ou alteração dos demais gráficos. */
+const COMP_CORES=['#6783a5','#b78632','#8568a7','#658a73','#bc726b','#8d8378','#478c9e','#8a8451'];
+const COMP_COR_ATUAL='#8d3e3e';
+let COMP_ATE=0,COMP_REFERENCIA=0;
+function comparativoMesAtual(vendas,pagamentos,hoje){
+  const prefixo=hoje.slice(0,7);let total=0,qtd=0;
+  const somar=(r,valor)=>{
+    const d=grafData(r);
+    if(d.startsWith(prefixo)&&d<=hoje){total+=grafCentavos(valor);qtd++;}
+  };
+  for(const v of vendas)if(!isCrediarioVenda(v))somar(v,v.total??v.val??v.valor);
+  for(const p of pagamentos)somar(p,p.valor??p.val);
+  return qtd?total:null;
+}
+function comparativoSeries(mapa,anoAtual){
+  const anos=[...new Set([anoAtual,...Array.from(mapa.keys(),k=>Number(k.slice(0,4)))])].filter(a=>a<=anoAtual).sort((a,b)=>a-b);
+  return anos.map((ano,i)=>({ano,cor:ano===anoAtual?COMP_COR_ATUAL:COMP_CORES[i%COMP_CORES.length],
+    valores:Array.from({length:12},(_,m)=>mapa.get(ano+'-'+pad2(m+1))?.valor??null)}));
+}
+function comparativoLinha(series,anoAtual){
+  const valores=series.flatMap(s=>s.valores).filter(v=>v!==null);
+  if(!valores.length)return '<div class="empty">Nenhum mês encerrado disponível.</div>';
+  const maxV=Math.max(0,...valores),minV=Math.min(0,...valores);
+  const intervalo=Math.max(100,maxV-minV),passo=Math.pow(10,Math.floor(Math.log10(intervalo/4)));
+  const passoRedondo=Math.ceil(intervalo/4/passo)*passo;
+  const min=Math.floor(minV/passoRedondo)*passoRedondo;
+  const max=Math.max(min+passoRedondo,Math.ceil(maxV/passoRedondo)*passoRedondo),w=630,h=260,left=54,right=20,top=15,bottom=220;
+  const x=i=>left+i*(w-left-right)/11,y=v=>top+(max-v)/(max-min)*(bottom-top);
+  const compact=new Intl.NumberFormat('pt-BR',{notation:'compact',maximumFractionDigits:1});
+  let svg='<svg viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+'" role="img" aria-label="Evolução mensal do faturamento por ano, com o ano atual destacado.">';
+  for(let v=min;v<=max;v+=passoRedondo){const yy=y(v);svg+='<line x1="'+left+'" x2="'+(w-right)+'" y1="'+yy+'" y2="'+yy+'" stroke="#eadfda"/><text x="'+(left-7)+'" y="'+(yy+4)+'" text-anchor="end" fill="#7c6d69" font-size="11">'+escapeHtml('R$ '+compact.format(v/100))+'</text>';}
+  for(let i=0;i<12;i++)svg+='<text x="'+x(i)+'" y="245" text-anchor="middle" fill="#7c6d69" font-size="11">'+GRAF_MESES[i].slice(0,3)+'</text>';
+  for(const s of series){
+    let path='',continuar=false;
+    for(let i=0;i<12;i++){
+      const v=s.valores[i];
+      if(v===null){continuar=false;continue;}
+      path+=(continuar?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1)+' ';continuar=true;
+    }
+    const atual=s.ano===anoAtual;
+    svg+='<path d="'+path+'" fill="none" stroke="'+s.cor+'" stroke-width="'+(atual?3.8:1.8)+'" stroke-linecap="round" stroke-linejoin="round" opacity="'+(atual?1:.85)+'"/>';
+    s.valores.forEach((v,i)=>{if(v!==null)svg+='<circle cx="'+x(i).toFixed(1)+'" cy="'+y(v).toFixed(1)+'" r="'+(atual?3.8:2.4)+'" fill="'+s.cor+'" stroke="#fff" stroke-width="1"><title>'+escapeHtml(GRAF_MESES[i]+' '+s.ano+': '+grafReais(v))+'</title></circle>';});
+  }
+  const legenda=series.map(s=>'<span><i class="graph-swatch" style="background:'+s.cor+'"></i>'+(s.ano===anoAtual?'<b>'+s.ano+' atual</b>':s.ano)+'</span>').join('');
+  return '<div class="graph-legend">'+legenda+'</div><div class="graph-scroll comp-chart">'+svg+'</svg></div>';
+}
+function comparativoAcumulado(mapa,series,anoAtual,ate){
+  if(!ate)return '<div class="empty">O ano atual ainda não tem um mês encerrado para comparação.</div>';
+  const atual=historicoResumo(mapa,anoAtual,ate);
+  const rows=series.slice().sort((a,b)=>b.ano-a.ano).map(s=>({ano:s.ano,cor:s.cor,...historicoResumo(mapa,s.ano,ate)}));
+  const max=Math.max(1,...rows.filter(r=>r.completo&&r.valor!==null).map(r=>Math.abs(r.valor)));
+  return rows.map(r=>{
+    const comparavel=atual.completo&&r.completo&&r.ano!==anoAtual;
+    const valor=r.completo&&r.valor!==null?grafReais(r.valor):'—';
+    const nota=r.ano===anoAtual?'Ano atual':comparavel?(r.valor===0?(atual.valor===0?'Sem diferença':'Sem base percentual'):'Ano atual: '+grafDelta(atual.valor,r.valor)):'Sem comparação completa';
+    const cobertura=r.completo?'':r.qtd+'/'+ate+' meses disponíveis';
+    return '<div class="graph-line comp-row"><div class="graph-line-head"><span><b>'+r.ano+'</b>'+(cobertura?' <small class="muted">'+cobertura+'</small>':'')+'</span><strong>'+escapeHtml(valor)+'</strong></div>'+
+      (r.completo?'<div class="graph-track"><div class="graph-fill" style="width:'+Math.min(100,Math.abs(r.valor)/max*100)+'%;background:'+r.cor+'"></div></div>':'')+
+      '<div class="small muted" style="margin-top:4px">'+nota+'</div></div>';
+  }).join('');
+}
+function comparativoTabela(series,anoAtual,referencia,mesAtual,parcial){
+  const atual=series.find(s=>s.ano===anoAtual),ref=series.find(s=>s.ano===referencia);
+  const demais=series.filter(s=>s.ano!==anoAtual).slice().reverse();
+  const ordem=[atual,...demais];
+  const rows=GRAF_MESES.map((mes,i)=>{
+    const a=atual.valores[i],r=ref?.valores[i];
+    const colunas=ordem.map(s=>{
+      const v=s.valores[i],isAtual=s.ano===anoAtual;
+      return '<td class="num'+(isAtual?' comp-atual':'')+'">'+(isAtual&&i===mesAtual-1?(parcial===null?'—':escapeHtml(grafReais(parcial)))+' <small class="muted">(parcial)</small>':v===null?'—':escapeHtml(grafReais(v)))+'</td>';
+    }).join('');
+    return '<tr><td>'+mes+'</td>'+colunas+(ref?'<td class="num">'+(i<mesAtual-1&&a!==null&&r!==null?grafDelta(a,r):'—')+'</td>':'')+'</tr>';
+  }).join('');
+  return '<div class="table-wrap comp-table"><table><thead><tr><th>Mês</th>'+ordem.map(s=>'<th'+(s.ano===anoAtual?' class="comp-atual"':'')+'>'+s.ano+'</th>').join('')+(ref?'<th>Variação '+anoAtual+' × '+referencia+'</th>':'')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+}
+function grafComparativoAnosMobile(root){
+  const hoje=todayStr(),anoAtual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7)),fechados=mesAtual-1;
+  const salvo=historicoLer(hoje),vendas=MOBILE_LAST_OK?vendasValidasMobile():[],pagamentos=MOBILE_LAST_OK?pagamentosSaldoMobile():[];
+  const mapa=historicoMapa(vendas,pagamentos,salvo.meses,hoje),series=comparativoSeries(mapa,anoAtual);
+  const anteriores=series.filter(s=>s.ano!==anoAtual).slice().reverse();
+  if(COMP_ATE<1||COMP_ATE>fechados)COMP_ATE=fechados;
+  if(!anteriores.some(s=>s.ano===COMP_REFERENCIA))COMP_REFERENCIA=anteriores[0]?.ano||0;
+  const parcial=comparativoMesAtual(vendas,pagamentos,hoje);
+  const acumulado=fechados?historicoResumo(mapa,anoAtual,fechados):null;
+  const valorFechado=acumulado?.completo?grafReais(acumulado.valor):'—';
+  const total=parcial!==null&&(fechados===0||acumulado?.completo)?(acumulado?.valor??0)+parcial:null;
+  const compPeriodo=COMP_ATE?'Janeiro a '+GRAF_MESES[COMP_ATE-1].toLowerCase():'Sem mês encerrado';
+  const opts=GRAF_MESES.slice(0,fechados).map((m,i)=>'<option value="'+(i+1)+'"'+(COMP_ATE===i+1?' selected':'')+'>'+m+'</option>').join('');
+  const refOpts=anteriores.map(s=>'<option value="'+s.ano+'"'+(COMP_REFERENCIA===s.ano?' selected':'')+'>'+s.ano+'</option>').join('');
+  root.innerHTML='<div class="card"><h3>Faturamento de '+anoAtual+'</h3><p class="graph-note">Vendas à vista + recebimentos do crediário. Meses históricos se somam somente aos meses não importados do sistema, sem duplicar valores.</p>'+
+    '<div class="grid cards">'+cardMetric('Meses encerrados',valorFechado,acumulado?(acumulado.qtd+'/'+fechados+' meses disponíveis'):'Nenhum mês encerrado','green')+
+    cardMetric(GRAF_MESES[mesAtual-1]+' até hoje',parcial===null?'—':grafReais(parcial),'Parcial • não comparado a mês completo','blue')+
+    (total===null?'':cardMetric('Total até hoje',grafReais(total),'Inclui o mês em andamento','green'))+'</div>'+
+    (!salvo.meses.length?'<p class="graph-note" style="margin-top:12px">Para incluir os anos do caderno, importe o arquivo na aba Histórico.</p>':'')+
+    (salvo.erro?'<p class="graph-note">'+escapeHtml(salvo.erro)+'</p>':'')+
+    (!MOBILE_LAST_OK?'<p class="graph-note">A planilha ainda não foi lida nesta sessão; somente referências locais disponíveis.</p>':'')+'</div>'+
+    grafCard('Comparativo mês a mês','Linha destacada: '+anoAtual+'. Os anos anteriores mostram seus meses disponíveis. O mês em andamento não entra na linha do ano atual.',
+      comparativoLinha(series,anoAtual))+
+    grafCard('Acumulado do ano × anos anteriores','Compara o mesmo intervalo de meses encerrados, sem estimar valores ausentes.',
+      (fechados?'<label class="small muted" for="compAte">Período: janeiro até</label><select id="compAte">'+opts+'</select>':'')+
+      '<p class="graph-note" style="margin:10px 0 0">'+escapeHtml(compPeriodo)+' • variação de '+anoAtual+' em relação a cada ano anterior.</p>'+comparativoAcumulado(mapa,series,anoAtual,COMP_ATE))+
+    grafCard('Valores e variações por mês','Valores em reais. O percentual compara '+anoAtual+(COMP_REFERENCIA?' com '+COMP_REFERENCIA:'')+' apenas nos meses encerrados e disponíveis.',
+      (refOpts?'<label class="small muted" for="compReferencia">Ano para calcular a variação</label><select id="compReferencia" style="margin-bottom:10px">'+refOpts+'</select>':'')+
+      comparativoTabela(series,anoAtual,COMP_REFERENCIA,mesAtual,parcial))+
+    '<div class="card small muted">Os dados importados já existentes continuam no navegador, sem nova importação. Em meses com referência histórica, vale o total importado; nos demais, os registros disponíveis da planilha. Traço significa ausência de dados ou período ainda não encerrado, nunca zero.</div>';
+  const ate=document.getElementById('compAte'),referencia=document.getElementById('compReferencia');
+  if(ate)ate.onchange=e=>{COMP_ATE=Number(e.target.value);grafComparativoAnosMobile(root);};
+  if(referencia)referencia.onchange=e=>{COMP_REFERENCIA=Number(e.target.value);grafComparativoAnosMobile(root);};
+}
+
 function renderGraficosMobile(){
   const root=document.getElementById('grafConteudoMobile');
   if(!root)return;
   const historico=GRAF_MODO==='historico';
-  document.getElementById('grafControlesMobile').hidden=historico;
+  const comparativo=GRAF_MODO==='comparativo';
+  document.getElementById('grafControlesMobile').hidden=historico||comparativo;
+  if(comparativo){
+    document.getElementById('grafPeriodoMobile').textContent='Ano atual em relação aos anos anteriores';
+    grafComparativoAnosMobile(root);return;
+  }
   if(historico){
     document.getElementById('grafPeriodoMobile').textContent='Comparativos de faturamento total • referências mensais';
     grafHistoricoMobile(root);return;
@@ -2036,3 +2159,4 @@ init();
 </script>
 </body>
 </html>
+
