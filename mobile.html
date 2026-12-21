@@ -135,6 +135,9 @@
 #graficoView .metas-chart svg{width:100%;min-width:660px;height:268px}
 #graficoView .metas-table th,#graficoView .metas-table td{white-space:nowrap}
 #graficoView .graph-controls input{margin-top:4px}
+#graficoView details .graph-controls{align-items:start}
+#graficoView .graph-controls select,#graficoView .graph-controls input{min-width:0;width:100%}
+#graficoView .graph-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
 
   </style>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
@@ -1994,35 +1997,44 @@ function grafComparativoAnosMobile(root){
 const METAS_CHAVE='bm_mobile_metas_faturamento_v1';
 const METAS_MAXIMO=1000000000000; // limite em centavos para validação local
 let METAS_ANO=0,METAS_MES=0;
-function metasMediana(a){
-  const n=a.slice().sort((x,y)=>x-y),i=Math.floor(n.length/2);
-  return n.length?(n.length%2?n[i]:(n[i-1]+n[i])/2):null;
-}
+/* Índices setoriais nominais divulgados pelo IEMI/ABVTEX em 09/12/2026.
+   São referências gerenciais, não previsões específicas para a loja. */
+const METAS_REFERENCIAS={
+  2026:{taxa:4.1,data:'2026-12-09',descricao:'Estimativa de fechamento do setor em 2026; referência retrospectiva, não previsão feita em janeiro.'},
+  2027:{taxa:5.4,data:'2026-12-09',descricao:'Projeção anual nominal para vestuário e calçados em 2027.'}
+};
+const METAS_FONTE='https://www.abvtex.org.br/noticias/varejo-de-moda-deve-movimentar-r-611-bilhoes-em-dezembro-e-alcancar-r-4334-bilhoes-em-2027/';
+const METAS_CENARIOS={conservador:'Conservador',referencia:'Referência econômica',otimista:'Otimista'};
 function metasHistorico(mapa,ano){
-  const anos=[...new Set([...mapa.keys()].map(k=>Number(k.slice(0,4))))].filter(a=>a<ano).sort((a,b)=>b-a).slice(0,4);
-  const taxas=[];
-  for(const y of anos){
-    if(!anos.includes(y-1))continue;
-    let a=0,b=0,qtd=0;
-    for(let m=1;m<=12;m++){
-      const v=mapa.get(y+'-'+pad2(m))?.valor,w=mapa.get((y-1)+'-'+pad2(m))?.valor;
-      if(Number.isFinite(v)&&v>=0&&Number.isFinite(w)&&w>=0){a+=v;b+=w;qtd++;}
-    }
-    if(qtd>=6&&a>0&&b>0)taxas.push({ano:y,taxa:a/b-1,meses:qtd});
-    if(taxas.length===3)break;
-  }
-  const tendencia=metasMediana(taxas.map(t=>t.taxa));
-  // Usa até três referências anteriores do mesmo mês, atualizadas pela
-  // mediana da variação anual. Mês sem referência permanece sem projeção.
+  const anos=[...new Set([...mapa.keys()].map(k=>Number(k.slice(0,4))))].filter(a=>a<ano).sort((a,b)=>b-a);
   const meses=GRAF_MESES.map((nome,i)=>{
     const m=i+1,referencias=anos.map(y=>({ano:y,valor:mapa.get(y+'-'+pad2(m))?.valor}))
       .filter(r=>Number.isFinite(r.valor)&&r.valor>=0).slice(0,3);
-    const ajustadas=referencias.map(r=>r.valor*Math.pow(1+(tendencia??0),ano-r.ano));
-    const media=ajustadas.length?ajustadas.reduce((s,x)=>s+x,0)/ajustadas.length:null;
-    const proj=media!==null&&Number.isFinite(media)&&media<=METAS_MAXIMO?Math.round(media):null;
-    return {m,nome,projecao:proj,referencias};
+    const media=referencias.length?referencias.reduce((s,r)=>s+r.valor,0)/referencias.length:null;
+    const mediaCent=media!==null&&Number.isFinite(media)&&media<=METAS_MAXIMO?Math.round(media):null;
+    const provisoria=referencias.length!==3||referencias.some((r,i)=>r.ano!==ano-1-i);
+    return {m,nome,media:mediaCent,referencias,provisoria,anterior:mapa.get((ano-1)+'-'+pad2(m))?.valor??null};
   });
-  return {anos,taxas,tendencia,meses};
+  return {anos:[...new Set(meses.flatMap(m=>m.referencias.map(r=>r.ano)))].sort((a,b)=>b-a),meses};
+}
+function metasConfigPadrao(){return {margem:0,manuais:{},cenario:'referencia',indice:null,indiceData:null,indiceFonte:''};}
+function metasCenarios(ano,cfg){
+  const oficial=METAS_REFERENCIAS[ano]||null,personalizado=cfg.indice!==null&&cfg.indice!==undefined;
+  const definido=personalizado||!!oficial;
+  const indice=personalizado?cfg.indice:oficial?.taxa??0;
+  const arred=v=>Math.round(Math.min(300,Math.max(-90,v))*100)/100;
+  return {indice,definido,oficial,personalizado,data:personalizado?cfg.indiceData:oficial?.data??null,
+    taxas:{conservador:definido?arred(indice-2.4):0,referencia:indice,otimista:definido?arred(indice+2.6):0}};
+}
+function metasAjustar(media,taxa){
+  if(media===null)return null;
+  const estimativa=Math.round(media*(1+taxa/100));
+  return Number.isSafeInteger(estimativa)&&estimativa>=0&&estimativa<=METAS_MAXIMO?estimativa:null;
+}
+function metasDataBr(d){return d?String(d).split('-').reverse().join('/'):'—';}
+function metasDataValida(d){
+  if(typeof d!=='string'||!/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d))return false;
+  const ms=Date.parse(d+'T00:00:00Z');return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===d;
 }
 function metasLer(){
   try{
@@ -2036,7 +2048,11 @@ function metasLer(){
         if(!/^(?:[1-9]|1[0-2])$/.test(m)||!Number.isSafeInteger(v)||v<0||v>METAS_MAXIMO)throw Error();
         manuais[m]=v;
       }
-      anos[ano]={margem:cfg.margem,manuais};
+      const cenario=Object.prototype.hasOwnProperty.call(METAS_CENARIOS,cfg.cenario)?cfg.cenario:'referencia';
+      const indice=cfg.indice??null;
+      if(indice!==null&&(!Number.isFinite(indice)||indice< -90||indice>300||!metasDataValida(cfg.indiceData)))throw Error();
+      const indiceFonte=typeof cfg.indiceFonte==='string'?cfg.indiceFonte.slice(0,160):'';
+      anos[ano]={margem:cfg.margem,manuais,cenario,indice,indiceData:indice===null?null:cfg.indiceData,indiceFonte};
     }
     return {dados:{versao:1,anos},erro:''};
   }catch(e){return {dados:{versao:1,anos:{}},erro:'Não foi possível ler as metas salvas. Os cálculos automáticos continuam disponíveis.'};}
@@ -2044,7 +2060,7 @@ function metasLer(){
 function metasSalvar(ano,mudar){
   const salvo=metasLer();
   if(salvo.erro)throw Error('As metas salvas estão inválidas. Nenhum dado foi sobrescrito.');
-  const cfg=salvo.dados.anos[ano]||{margem:0,manuais:{}};
+  const cfg=salvo.dados.anos[ano]||metasConfigPadrao();
   mudar(cfg);salvo.dados.anos[ano]=cfg;
   localStorage.setItem(METAS_CHAVE,JSON.stringify(salvo.dados));
 }
@@ -2059,18 +2075,18 @@ function metasReal(v){
   return Number.isSafeInteger(c)&&c>=0&&c<=METAS_MAXIMO?c:null;
 }
 function metasLinhas(base,cfg,mapa,ano,hoje,parcial){
-  const atual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7));
+  const atual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7)),economia=metasCenarios(ano,cfg);
   return base.meses.map(r=>{
     const manual=Object.prototype.hasOwnProperty.call(cfg.manuais,String(r.m));
-    const calc=r.projecao===null?null:Math.round(r.projecao*(1+cfg.margem/100));
-    const meta=manual?cfg.manuais[r.m]:(calc!==null&&calc<=METAS_MAXIMO?calc:null);
+    const projecao=metasAjustar(r.media,economia.indice),calc=metasAjustar(r.media,economia.taxas[cfg.cenario]??economia.indice);
+    const meta=manual?cfg.manuais[r.m]:calc;
     const chave=ano+'-'+pad2(r.m),emAndamento=ano===atual&&r.m===mesAtual;
     const realizado=emAndamento?parcial:(chave<hoje.slice(0,7)?mapa.get(chave)?.valor??null:null);
-    return {...r,meta,manual,realizado,emAndamento,futuro:chave>hoje.slice(0,7)};
+    return {...r,projecao,meta,manual,realizado,emAndamento,futuro:chave>hoje.slice(0,7)};
   });
 }
 function metasPct(v){
-  return (v>0?'+':'')+v.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+  return (v>0?'+':'')+v.toLocaleString('pt-BR',{maximumFractionDigits:2})+'%';
 }
 function metasTotal(rows,key){
   const valores=rows.map(r=>r[key]);
@@ -2099,10 +2115,10 @@ function metasGrafico(rows){
 }
 function metasTabela(rows){
   const fmt=v=>v===null?'—':escapeHtml(grafReais(v));
-  return '<div class="table-wrap comp-table metas-table"><table><thead><tr><th>Mês</th><th>Projeção</th><th>Meta</th><th>Realizado</th><th>% da meta</th><th>Restante</th></tr></thead><tbody>'+
+  return '<div class="table-wrap comp-table metas-table"><table><thead><tr><th>Mês</th><th>Média histórica</th><th>Projeção</th><th>Meta</th><th>Ano anterior</th><th>Realizado</th><th>% da meta</th><th>Restante</th></tr></thead><tbody>'+
     rows.map(r=>{
       const disponivel=r.meta!==null&&r.realizado!==null,atingido=disponivel&&r.meta>0?r.realizado/r.meta*100:null;
-      return '<tr><td>'+r.nome+(r.emAndamento?' *':'')+'</td><td class="num">'+fmt(r.projecao)+'</td><td class="num comp-atual">'+fmt(r.meta)+(r.manual?' <small>(manual)</small>':'')+'</td><td class="num">'+fmt(r.realizado)+'</td><td class="num">'+(atingido===null?'—':'<span class="'+(atingido>=100?'graph-up':'')+'">'+escapeHtml(atingido.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%')+'</span>')+'</td><td class="num">'+(disponivel?fmt(Math.max(0,r.meta-r.realizado)):'—')+'</td></tr>';
+      return '<tr><td>'+r.nome+(r.emAndamento?' *':'')+'</td><td class="num">'+fmt(r.media)+(r.provisoria?' <small>(base provisória)</small>':'')+'</td><td class="num">'+fmt(r.projecao)+'</td><td class="num comp-atual">'+fmt(r.meta)+(r.manual?' <small>(manual)</small>':'')+'</td><td class="num">'+fmt(r.anterior)+'</td><td class="num">'+fmt(r.realizado)+'</td><td class="num">'+(atingido===null?'—':'<span class="'+(atingido>=100?'graph-up':'')+'">'+escapeHtml(atingido.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%')+'</span>')+'</td><td class="num">'+(disponivel?fmt(Math.max(0,r.meta-r.realizado)):'—')+'</td></tr>';
     }).join('')+'</tbody></table></div>';
 }
 function grafMetasMobile(root){
@@ -2110,44 +2126,67 @@ function grafMetasMobile(root){
   if(METAS_ANO!==anoAtual&&METAS_ANO!==anoAtual+1)METAS_ANO=anoAtual;
   if(METAS_MES<1||METAS_MES>12)METAS_MES=METAS_ANO===anoAtual?mesAtual:1;
   const hist=historicoLer(hoje),vendas=MOBILE_LAST_OK?vendasValidasMobile():[],pagamentos=MOBILE_LAST_OK?pagamentosSaldoMobile():[];
-  const mapa=historicoMapa(vendas,pagamentos,hist.meses,hoje),base=metasHistorico(mapa,METAS_ANO),salvo=metasLer(),cfg=salvo.dados.anos[METAS_ANO]||{margem:0,manuais:{}};
-  const parcial=comparativoMesAtual(vendas,pagamentos,hoje),rows=metasLinhas(base,cfg,mapa,METAS_ANO,hoje,parcial),r=rows[METAS_MES-1];
-  const fmt=v=>v===null?'—':grafReais(v),projecaoAnual=metasTotal(rows,'projecao'),metaAnual=metasTotal(rows,'meta');
-  const taxa=base.tendencia===null?'Sem tendência suficiente':metasPct(base.tendencia*100)+' ao ano';
+  const mapa=historicoMapa(vendas,pagamentos,hist.meses,hoje),base=metasHistorico(mapa,METAS_ANO),salvo=metasLer(),cfg=salvo.dados.anos[METAS_ANO]||metasConfigPadrao();
+  const economia=metasCenarios(METAS_ANO,cfg),parcial=comparativoMesAtual(vendas,pagamentos,hoje),rows=metasLinhas(base,cfg,mapa,METAS_ANO,hoje,parcial),r=rows[METAS_MES-1];
+  const fmt=v=>v===null?'—':grafReais(v),projecaoAnual=metasTotal(rows,'projecao'),metaAnual=metasTotal(rows,'meta'),baseParcial=rows.some(x=>x.provisoria);
   const opts=[anoAtual,anoAtual+1].map(a=>'<option value="'+a+'"'+(a===METAS_ANO?' selected':'')+'>'+a+'</option>').join('');
   const meses=GRAF_MESES.map((m,i)=>'<option value="'+(i+1)+'"'+(METAS_MES===i+1?' selected':'')+'>'+m+'</option>').join('');
+  const cenarios=Object.entries(METAS_CENARIOS).map(([k,rotulo])=>'<option value="'+k+'"'+(cfg.cenario===k?' selected':'')+'>'+(k==='referencia'?'Referência':rotulo)+' ('+metasPct(economia.taxas[k])+')</option>').join('');
   const falta=r.meta!==null&&r.realizado!==null?Math.max(0,r.meta-r.realizado):null;
   const atingido=r.meta>0&&r.realizado!==null?r.realizado/r.meta*100:null;
-  root.innerHTML='<div class="card"><h3>Planejamento de faturamento</h3><p class="graph-note">Projeção estimada pela sazonalidade dos anos anteriores. Não altera seu caixa, vendas ou histórico e não garante faturamento futuro.</p>'+
-    '<div class="graph-controls"><label>Ano da meta<select id="metaAno">'+opts+'</select></label><label>Margem adicional (%)<input id="metaMargem" type="number" inputmode="decimal" min="-90" max="300" step="0.1" value="'+cfg.margem+'"></label></div>'+
-    '<div class="actions"><button id="metaAplicarMargem" type="button" class="btn">Aplicar margem</button></div><div class="small muted" style="margin-top:10px">'+
-    'Tendência histórica: <b>'+escapeHtml(taxa)+'</b> '+(base.taxas.length?'('+base.taxas.length+' comparação(ões) entre anos)':'• média dos meses disponíveis, sem ajuste de crescimento')+
-    (base.anos.length?' • Anos de referência: '+base.anos.slice().reverse().join(', '):' • Sem base de anos anteriores.')+'</div>'+
+  const anteriorDelta=r.meta!==null&&r.anterior!==null&&r.anterior>0?metasPct((r.meta/r.anterior-1)*100)+' vs. '+(METAS_ANO-1):'Sem base para comparação';
+  const revisar=economia.data&&Date.parse(hoje)-Date.parse(economia.data)>90*86400000;
+  const fonteAtual=economia.personalizado?'Índice informado no navegador'+(cfg.indiceFonte?' • '+escapeHtml(cfg.indiceFonte):''):economia.oficial?'<a href="'+METAS_FONTE+'" target="_blank" rel="noopener noreferrer">IEMI/ABVTEX</a> • '+escapeHtml(economia.oficial.descricao):'Sem índice verificado para este ano; média sem ajuste até informar uma referência.';
+  const referencias=r.referencias.map(item=>'<div class="graph-line-head"><span>'+item.ano+'</span><strong>'+escapeHtml(grafReais(item.valor))+'</strong></div>').join('');
+  const cenariosMes=Object.entries(METAS_CENARIOS).map(([k,nome])=>'<div class="graph-line-head"><span>'+escapeHtml(nome)+' ('+metasPct(economia.taxas[k])+')</span><strong'+(cfg.cenario===k?' style="color:var(--brand-2)"':'')+'>'+escapeHtml(fmt(metasAjustar(r.media,economia.taxas[k])))+'</strong></div>').join('');
+  root.innerHTML='<div class="card"><h3>Planejamento de faturamento</h3><p class="graph-note">Média dos três últimos meses equivalentes encerrados, ajustada uma única vez pelo cenário econômico.</p>'+
+    '<div class="graph-controls"><label>Ano da meta<select id="metaAno">'+opts+'</select></label><label>Cenário da meta<select id="metaCenario">'+cenarios+'</select></label></div>'+
+    '<div class="small muted" style="margin-top:12px">Índice de referência: <b>'+metasPct(economia.indice)+'</b> • '+(economia.data?'Referência de '+metasDataBr(economia.data):'Sem referência atual')+'<br>'+fonteAtual+'</div>'+
+    (revisar?'<p class="graph-note" style="margin-top:8px;color:var(--brand-2)">A referência tem mais de 90 dias. Revise o índice econômico antes de usar a projeção.</p>':'')+
+    (cfg.margem!==0?'<p class="graph-note" style="margin-top:8px">A antiga margem adicional de '+metasPct(cfg.margem)+' foi preservada no armazenamento, mas não é aplicada ao novo método. Metas manuais continuam válidas.</p>':'')+
+    '<details style="margin-top:10px"><summary>Revisar índice econômico</summary><p class="graph-note">Informe uma nova taxa nominal anual quando houver pesquisa atualizada. A atualização é manual; não somamos inflação, PIB ou juros ao índice do setor.</p>'+
+    '<div class="graph-controls"><label>Índice de referência (%)<input id="metaIndice" type="number" inputmode="decimal" min="-90" max="300" step="0.01" value="'+economia.indice+'"></label>'+
+    '<label>Data da referência<input id="metaIndiceData" type="date" max="'+hoje+'" value="'+(economia.data||hoje)+'"></label></div>'+
+    '<label class="small muted" style="display:block;margin-top:8px">Fonte ou observação (opcional)<input id="metaIndiceFonte" type="text" maxlength="160" placeholder="Ex.: nome da pesquisa" value="'+escapeHtml(cfg.indiceFonte||'')+'"></label>'+
+    '<div class="actions"><button class="btn" id="metaAplicarIndice" type="button">Salvar índice</button>'+(economia.personalizado?'<button class="btn light" id="metaPadraoIndice" type="button">Voltar à referência original</button>':'')+'</div></details>'+
     (hist.erro?'<p class="graph-note">'+escapeHtml(hist.erro)+'</p>':'')+(salvo.erro?'<p class="graph-note">'+escapeHtml(salvo.erro)+'</p>':'')+
     (!MOBILE_LAST_OK?'<p class="graph-note">Planilha ainda não lida; realizado pode estar indisponível.</p>':'')+
     '<p id="metaStatus" role="status" class="small muted" style="margin:8px 0 0"></p>'+
-    '<div class="grid cards" style="margin-top:12px">'+cardMetric('Projeção anual',fmt(projecaoAnual),projecaoAnual===null?'Referências incompletas':'12 meses estimados','blue')+
-    cardMetric('Meta anual',fmt(metaAnual),metaAnual===null?'Metas incompletas':'Soma das 12 metas','green')+'</div></div>'+
-    grafCard('Projeção × meta × realizado','Valores mensais em reais. * O mês atual mostra somente o realizado até hoje; meses futuros permanecem sem realizado.',metasGrafico(rows))+
-    grafCard('Meta de cada mês','A meta automática aplica a margem sobre a projeção. Você pode substituir a meta de qualquer mês sem alterar as outras.',
+    '<div class="grid cards" style="margin-top:12px">'+cardMetric('Projeção anual',fmt(projecaoAnual),projecaoAnual===null?'Referências incompletas':baseParcial?'Base provisória':'Cenário de referência','blue')+
+    cardMetric('Meta anual',fmt(metaAnual),metaAnual===null?'Metas incompletas':baseParcial?'Base provisória • soma das metas':'Soma das 12 metas','green')+'</div></div>'+
+    grafCard('Projeção × meta × realizado','Projeção: média sazonal com índice de referência. Meta: cenário escolhido ou valor manual. * Realizado do mês atual é parcial; meses futuros ficam sem realizado.',metasGrafico(rows))+
+    grafCard('Meta de cada mês','Confira os valores usados e compare a meta com o mesmo mês do ano anterior.',
       '<label class="small muted" for="metaMes">Mês</label><select id="metaMes">'+meses+'</select>'+
-      '<div class="grid cards" style="margin-top:12px">'+cardMetric('Meta',fmt(r.meta),r.manual?'Personalizada':r.referencias.length+' referência(s) históricas','green')+
+      '<div class="grid cards" style="margin-top:12px">'+cardMetric('Média histórica',fmt(r.media),r.referencias.length+'/3 meses'+(r.provisoria?' • base provisória':''),'blue')+
+      cardMetric('Meta',fmt(r.meta),r.manual?'Personalizada':METAS_CENARIOS[cfg.cenario],'green')+
+      cardMetric('Ano anterior',fmt(r.anterior),anteriorDelta,'blue')+
       cardMetric('Realizado',fmt(r.realizado),r.emAndamento?'Até hoje':r.futuro?'Mês futuro':'Mês encerrado','blue')+
       cardMetric('Atingimento',atingido===null?'—':atingido.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%',falta===null?'Sem comparação':falta===0?'Meta atingida':'Faltam '+grafReais(falta),'green')+'</div>'+
       (atingido===null?'':'<div class="graph-track" style="margin-top:12px;height:13px"><div class="graph-fill" style="width:'+Math.max(0,Math.min(100,atingido))+'%;background:var(--green)"></div></div>')+
-      '<div style="margin-top:14px"><label class="small muted" for="metaManual">Definir meta manual (R$)</label><input id="metaManual" type="text" inputmode="decimal" placeholder="Ex.: 35.000,00" value="'+(r.meta===null?'':(r.meta/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}))+'"></div>'+
+      '<div class="card small" style="margin-top:12px"><b>Base de '+r.nome.toLowerCase()+'</b><div style="margin-top:10px">'+(referencias||'<span class="muted">Nenhum mês histórico disponível.</span>')+'</div>'+
+      (r.provisoria?'<p class="graph-note">Base provisória: faltam meses encerrados entre os três anos imediatamente anteriores. Utilizamos os últimos disponíveis, sem preencher lacunas com zero.</p>':'')+'</div>'+
+      '<div class="card small" style="margin-top:12px"><b>Metas sugeridas</b><div style="margin-top:10px">'+cenariosMes+'</div></div>'+
+      '<div style="margin-top:14px"><label class="small muted" for="metaManual">Definir meta manual (R$)</label><input id="metaManual" type="text" inputmode="decimal" placeholder="Ex.: 25.000,00" value="'+(r.meta===null?'':(r.meta/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}))+'"></div>'+
       '<div class="actions"><button class="btn" id="metaSalvarManual" type="button">Salvar meta</button>'+(r.manual?'<button class="btn light" id="metaRestaurar" type="button">Voltar à automática</button>':'')+'</div><p id="metaStatusMes" role="status" class="small muted" style="margin:8px 0 0"></p>')+
-    grafCard('Planejamento mensal','Valores ausentes são indicados com traço. O valor realizado do mês em andamento é parcial.',metasTabela(rows))+
-    '<div class="card small muted"><b>Como calculamos</b><p style="margin:8px 0">Tendência: mediana de até três variações anuais, comparando no mínimo seis meses em comum. Projeção mensal: média de até três valores do mesmo mês em anos anteriores, atualizados pela tendência até o ano escolhido. Sem tendência suficiente, usamos a média sem crescimento. Só entram meses encerrados anteriores ao ano planejado.</p><p style="margin:0">A margem adicional e as metas manuais ficam salvas apenas neste navegador. Valores importados e demais gráficos permanecem intactos. Projeções podem mudar conforme novos meses forem encerrados; metas manuais permanecem fixas.</p></div>';
+    grafCard('Planejamento mensal','A média é dos últimos três meses equivalentes encerrados. Valores ausentes aparecem com traço; a base provisória é identificada.',metasTabela(rows))+
+    '<div class="card small muted"><b>Metodologia e cenário econômico</b><p style="margin:8px 0">Média aritmética dos últimos três valores do mesmo mês, antes do ano planejado. Multiplicamos uma única vez por 1 + taxa/100. A projeção utiliza o índice nominal setorial de referência; as metas conservadora e otimista ajustam essa referência em −2,4 e +2,6 pontos percentuais (cenários gerenciais, não previsões oficiais). Sem taxa publicada, mostramos a média sem ajuste.</p>'+
+    '<p style="margin:8px 0">No cenário de dezembro de 2026, o <a href="https://www.bcb.gov.br/content/focus/focus/R20261211.pdf" target="_blank" rel="noopener noreferrer">Focus de 11/12</a> indica IPCA de 5,32%, PIB de 0,70% e Selic de 13,00% ao fim de 2027. O <a href="https://www.gov.br/fazenda/pt-br/central-de-conteudo/publicacoes/conjuntura-economica/emprego-e-renda/2026/informativo-pnad-out2026.html" target="_blank" rel="noopener noreferrer">IBGE/PNAD</a> aponta massa de rendimento real +4,6% no trimestre encerrado em outubro de 2026, frente ao mesmo período do ano anterior. Em Minas, a <a href="https://fecomerciomg.org.br/noticias/comercio-de-minas-cresce-acima-da-media-nacional-aponta-fecomercio-mg/" target="_blank" rel="noopener noreferrer">Fecomércio MG</a> registra −10,9% em volume de vestuário e calçados em outubro de 2026 frente a outubro de 2025. Esses indicadores contextualizam a taxa; não são somados ao índice nominal de moda.</p>'+
+    '<p style="margin:0">O planejamento não é garantia de faturamento. Índices e metas manuais ficam apenas no navegador; a planilha, o registro de vendas e o histórico importado não são alterados.</p></div>';
   const status=document.getElementById('metaStatus'),statusMes=document.getElementById('metaStatusMes');
   const salvar=(mudar,alvo)=>{try{metasSalvar(METAS_ANO,mudar);grafMetasMobile(root);document.getElementById(alvo).textContent='Salvo neste navegador.';}catch(e){document.getElementById(alvo).textContent='Não foi possível salvar: '+(e?.message||'erro local');}};
   document.getElementById('metaAno').onchange=e=>{METAS_ANO=Number(e.target.value);METAS_MES=METAS_ANO===anoAtual?mesAtual:1;grafMetasMobile(root);};
-  document.getElementById('metaMes').onchange=e=>{METAS_MES=Number(e.target.value);grafMetasMobile(root);};
-  document.getElementById('metaAplicarMargem').onclick=()=>{
-    const raw=document.getElementById('metaMargem').value,margem=Number(raw);
-    if(raw.trim()===''||!Number.isFinite(margem)||margem< -90||margem>300){status.textContent='Informe uma margem entre -90% e 300%.';return;}
-    salvar(c=>{c.margem=margem;},'metaStatus');
+  document.getElementById('metaCenario').onchange=e=>{
+    if(Object.prototype.hasOwnProperty.call(METAS_CENARIOS,e.target.value))salvar(c=>{c.cenario=e.target.value;},'metaStatus');
   };
+  document.getElementById('metaMes').onchange=e=>{METAS_MES=Number(e.target.value);grafMetasMobile(root);};
+  document.getElementById('metaAplicarIndice').onclick=()=>{
+    const raw=document.getElementById('metaIndice').value,indice=Number(raw.replace(',','.')),data=document.getElementById('metaIndiceData').value,fonte=document.getElementById('metaIndiceFonte').value.trim().slice(0,160);
+    if(raw.trim()===''||!Number.isFinite(indice)||indice< -90||indice>300){status.textContent='Informe um índice entre -90% e 300%.';return;}
+    if(!metasDataValida(data)||data>hoje){status.textContent='Informe uma data de referência válida, sem data futura.';return;}
+    salvar(c=>{c.indice=Math.round(indice*100)/100;c.indiceData=data;c.indiceFonte=fonte;},'metaStatus');
+  };
+  const indicePadrao=document.getElementById('metaPadraoIndice');
+  if(indicePadrao)indicePadrao.onclick=()=>salvar(c=>{c.indice=null;c.indiceData=null;c.indiceFonte='';},'metaStatus');
   document.getElementById('metaSalvarManual').onclick=()=>{
     const v=metasReal(document.getElementById('metaManual').value);
     if(v===null){statusMes.textContent='Informe uma meta válida em reais.';return;}
@@ -2156,7 +2195,6 @@ function grafMetasMobile(root){
   const restaurar=document.getElementById('metaRestaurar');
   if(restaurar)restaurar.onclick=()=>salvar(c=>{delete c.manuais[METAS_MES];},'metaStatusMes');
 }
-
 function renderGraficosMobile(){
   const root=document.getElementById('grafConteudoMobile');
   if(!root)return;
