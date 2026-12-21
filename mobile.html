@@ -132,6 +132,9 @@
 #graficoView .comp-table th:first-child{background:#faf6f4}
 #graficoView .comp-table .comp-atual{background:#fff1ee;color:var(--brand-2)}
 #graficoView .comp-row+.comp-row{border-top:1px solid var(--line);padding-top:10px}
+#graficoView .metas-chart svg{width:100%;min-width:660px;height:268px}
+#graficoView .metas-table th,#graficoView .metas-table td{white-space:nowrap}
+#graficoView .graph-controls input{margin-top:4px}
 
   </style>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
@@ -193,6 +196,7 @@
         <button class="fbtn" type="button" data-gmode="anual" aria-pressed="false">Anual</button>
         <button class="fbtn" type="button" data-gmode="historico" aria-pressed="false">Histórico</button>
         <button class="fbtn" type="button" data-gmode="comparativo" aria-pressed="false">Comparativo</button>
+        <button class="fbtn" type="button" data-gmode="metas" aria-pressed="false">Metas</button>
       </div>
       <div class="graph-controls" id="grafControlesMobile">
         <label>Ano<select id="grafAnoMobile" aria-label="Ano"></select></label>
@@ -1985,12 +1989,185 @@ function grafComparativoAnosMobile(root){
   if(referencia)referencia.onchange=e=>{COMP_REFERENCIA=Number(e.target.value);grafComparativoAnosMobile(root);};
 }
 
+/* Metas financeiras de referência: histórico somente em leitura, metas
+   personalizadas isoladas no navegador. Nenhuma venda/pagamento é criado. */
+const METAS_CHAVE='bm_mobile_metas_faturamento_v1';
+const METAS_MAXIMO=1000000000000; // limite em centavos para validação local
+let METAS_ANO=0,METAS_MES=0;
+function metasMediana(a){
+  const n=a.slice().sort((x,y)=>x-y),i=Math.floor(n.length/2);
+  return n.length?(n.length%2?n[i]:(n[i-1]+n[i])/2):null;
+}
+function metasHistorico(mapa,ano){
+  const anos=[...new Set([...mapa.keys()].map(k=>Number(k.slice(0,4))))].filter(a=>a<ano).sort((a,b)=>b-a).slice(0,4);
+  const taxas=[];
+  for(const y of anos){
+    if(!anos.includes(y-1))continue;
+    let a=0,b=0,qtd=0;
+    for(let m=1;m<=12;m++){
+      const v=mapa.get(y+'-'+pad2(m))?.valor,w=mapa.get((y-1)+'-'+pad2(m))?.valor;
+      if(Number.isFinite(v)&&v>=0&&Number.isFinite(w)&&w>=0){a+=v;b+=w;qtd++;}
+    }
+    if(qtd>=6&&a>0&&b>0)taxas.push({ano:y,taxa:a/b-1,meses:qtd});
+    if(taxas.length===3)break;
+  }
+  const tendencia=metasMediana(taxas.map(t=>t.taxa));
+  // Usa até três referências anteriores do mesmo mês, atualizadas pela
+  // mediana da variação anual. Mês sem referência permanece sem projeção.
+  const meses=GRAF_MESES.map((nome,i)=>{
+    const m=i+1,referencias=anos.map(y=>({ano:y,valor:mapa.get(y+'-'+pad2(m))?.valor}))
+      .filter(r=>Number.isFinite(r.valor)&&r.valor>=0).slice(0,3);
+    const ajustadas=referencias.map(r=>r.valor*Math.pow(1+(tendencia??0),ano-r.ano));
+    const media=ajustadas.length?ajustadas.reduce((s,x)=>s+x,0)/ajustadas.length:null;
+    const proj=media!==null&&Number.isFinite(media)&&media<=METAS_MAXIMO?Math.round(media):null;
+    return {m,nome,projecao:proj,referencias};
+  });
+  return {anos,taxas,tendencia,meses};
+}
+function metasLer(){
+  try{
+    const raw=localStorage.getItem(METAS_CHAVE),obj=raw?JSON.parse(raw):{versao:1,anos:{}};
+    if(obj?.versao!==1||!obj.anos||typeof obj.anos!=='object'||Array.isArray(obj.anos))throw Error();
+    const anos={};
+    for(const [ano,cfg] of Object.entries(obj.anos)){
+      if(!/^20\d{2}$/.test(ano)||!cfg||!Number.isFinite(cfg.margem)||cfg.margem< -90||cfg.margem>300||!cfg.manuais||typeof cfg.manuais!=='object'||Array.isArray(cfg.manuais))throw Error();
+      const manuais={};
+      for(const [m,v] of Object.entries(cfg.manuais)){
+        if(!/^(?:[1-9]|1[0-2])$/.test(m)||!Number.isSafeInteger(v)||v<0||v>METAS_MAXIMO)throw Error();
+        manuais[m]=v;
+      }
+      anos[ano]={margem:cfg.margem,manuais};
+    }
+    return {dados:{versao:1,anos},erro:''};
+  }catch(e){return {dados:{versao:1,anos:{}},erro:'Não foi possível ler as metas salvas. Os cálculos automáticos continuam disponíveis.'};}
+}
+function metasSalvar(ano,mudar){
+  const salvo=metasLer();
+  if(salvo.erro)throw Error('As metas salvas estão inválidas. Nenhum dado foi sobrescrito.');
+  const cfg=salvo.dados.anos[ano]||{margem:0,manuais:{}};
+  mudar(cfg);salvo.dados.anos[ano]=cfg;
+  localStorage.setItem(METAS_CHAVE,JSON.stringify(salvo.dados));
+}
+function metasReal(v){
+  const s=String(v??'').trim().replace(/^R\$\s*/,'').replace(/\s/g,'');
+  let numero;
+  if(/^\d+(?:,\d{1,2})?$/.test(s))numero=Number(s.replace(',','.'));
+  else if(/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(s))numero=Number(s.replace(/\./g,'').replace(',','.'));
+  else if(/^\d+\.\d{1,2}$/.test(s))numero=Number(s);
+  else return null;
+  const c=Math.round(numero*100);
+  return Number.isSafeInteger(c)&&c>=0&&c<=METAS_MAXIMO?c:null;
+}
+function metasLinhas(base,cfg,mapa,ano,hoje,parcial){
+  const atual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7));
+  return base.meses.map(r=>{
+    const manual=Object.prototype.hasOwnProperty.call(cfg.manuais,String(r.m));
+    const calc=r.projecao===null?null:Math.round(r.projecao*(1+cfg.margem/100));
+    const meta=manual?cfg.manuais[r.m]:(calc!==null&&calc<=METAS_MAXIMO?calc:null);
+    const chave=ano+'-'+pad2(r.m),emAndamento=ano===atual&&r.m===mesAtual;
+    const realizado=emAndamento?parcial:(chave<hoje.slice(0,7)?mapa.get(chave)?.valor??null:null);
+    return {...r,meta,manual,realizado,emAndamento,futuro:chave>hoje.slice(0,7)};
+  });
+}
+function metasPct(v){
+  return (v>0?'+':'')+v.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+}
+function metasTotal(rows,key){
+  const valores=rows.map(r=>r[key]);
+  return valores.every(v=>v!==null)?valores.reduce((s,v)=>s+v,0):null;
+}
+function metasGrafico(rows){
+  const series=[{k:'projecao',nome:'Projeção',cor:'#9aadb8'},{k:'meta',nome:'Meta',cor:'#8d3e3e'},{k:'realizado',nome:'Realizado',cor:'#3e7f57'}];
+  const vals=rows.flatMap(r=>series.map(s=>r[s.k])).filter(v=>v!==null);
+  if(!vals.length)return '<div class="empty">Importe os dados históricos ou configure uma meta manual.</div>';
+  const minV=Math.min(0,...vals),maxV=Math.max(0,...vals),intervalo=Math.max(100,maxV-minV);
+  const p=Math.pow(10,Math.floor(Math.log10(intervalo/4))),passo=Math.ceil(intervalo/4/p)*p;
+  const min=Math.floor(minV/passo)*passo,max=Math.max(min+passo,Math.ceil(maxV/passo)*passo);
+  const w=720,h=268,left=59,right=13,top=16,bottom=225,step=(w-left-right)/12,bw=13;
+  const y=v=>top+(max-v)/(max-min)*(bottom-top),compact=new Intl.NumberFormat('pt-BR',{notation:'compact',maximumFractionDigits:1});
+  let svg='<svg viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+'" role="img" aria-label="Projeção, meta e valor realizado por mês">';
+  for(let v=min;v<=max;v+=passo)svg+='<line x1="'+left+'" x2="'+(w-right)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="#eadfda"/><text x="'+(left-7)+'" y="'+(y(v)+4)+'" text-anchor="end" font-size="11" fill="#7c6d69">'+escapeHtml('R$ '+compact.format(v/100))+'</text>';
+  rows.forEach((r,i)=>{
+    series.forEach((s,j)=>{
+      const v=r[s.k];if(v===null)return;
+      const x=left+i*step+step/2-(series.length*bw)/2+j*bw+1,yy=y(v),zero=y(0),parcial=s.k==='realizado'&&r.emAndamento;
+      svg+='<rect x="'+x+'" y="'+Math.min(yy,zero)+'" width="'+(bw-2)+'" height="'+Math.max(v===0?1:0,Math.abs(yy-zero))+'" rx="2" fill="'+s.cor+'" opacity="'+(parcial?0.52:1)+'"><title>'+escapeHtml(r.nome+' • '+s.nome+(parcial?' parcial':'')+': '+grafReais(v))+'</title></rect>';
+    });
+    svg+='<text x="'+(left+i*step+step/2)+'" y="248" text-anchor="middle" font-size="11" fill="#7c6d69">'+r.nome.slice(0,3)+(r.emAndamento?'*':'')+'</text>';
+  });
+  return '<div class="graph-legend">'+series.map(s=>'<span><i class="graph-swatch" style="background:'+s.cor+'"></i>'+s.nome+'</span>').join('')+'</div><div class="graph-scroll metas-chart">'+svg+'</svg></div>';
+}
+function metasTabela(rows){
+  const fmt=v=>v===null?'—':escapeHtml(grafReais(v));
+  return '<div class="table-wrap comp-table metas-table"><table><thead><tr><th>Mês</th><th>Projeção</th><th>Meta</th><th>Realizado</th><th>% da meta</th><th>Restante</th></tr></thead><tbody>'+
+    rows.map(r=>{
+      const disponivel=r.meta!==null&&r.realizado!==null,atingido=disponivel&&r.meta>0?r.realizado/r.meta*100:null;
+      return '<tr><td>'+r.nome+(r.emAndamento?' *':'')+'</td><td class="num">'+fmt(r.projecao)+'</td><td class="num comp-atual">'+fmt(r.meta)+(r.manual?' <small>(manual)</small>':'')+'</td><td class="num">'+fmt(r.realizado)+'</td><td class="num">'+(atingido===null?'—':'<span class="'+(atingido>=100?'graph-up':'')+'">'+escapeHtml(atingido.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%')+'</span>')+'</td><td class="num">'+(disponivel?fmt(Math.max(0,r.meta-r.realizado)):'—')+'</td></tr>';
+    }).join('')+'</tbody></table></div>';
+}
+function grafMetasMobile(root){
+  const hoje=todayStr(),anoAtual=Number(hoje.slice(0,4)),mesAtual=Number(hoje.slice(5,7));
+  if(METAS_ANO!==anoAtual&&METAS_ANO!==anoAtual+1)METAS_ANO=anoAtual;
+  if(METAS_MES<1||METAS_MES>12)METAS_MES=METAS_ANO===anoAtual?mesAtual:1;
+  const hist=historicoLer(hoje),vendas=MOBILE_LAST_OK?vendasValidasMobile():[],pagamentos=MOBILE_LAST_OK?pagamentosSaldoMobile():[];
+  const mapa=historicoMapa(vendas,pagamentos,hist.meses,hoje),base=metasHistorico(mapa,METAS_ANO),salvo=metasLer(),cfg=salvo.dados.anos[METAS_ANO]||{margem:0,manuais:{}};
+  const parcial=comparativoMesAtual(vendas,pagamentos,hoje),rows=metasLinhas(base,cfg,mapa,METAS_ANO,hoje,parcial),r=rows[METAS_MES-1];
+  const fmt=v=>v===null?'—':grafReais(v),projecaoAnual=metasTotal(rows,'projecao'),metaAnual=metasTotal(rows,'meta');
+  const taxa=base.tendencia===null?'Sem tendência suficiente':metasPct(base.tendencia*100)+' ao ano';
+  const opts=[anoAtual,anoAtual+1].map(a=>'<option value="'+a+'"'+(a===METAS_ANO?' selected':'')+'>'+a+'</option>').join('');
+  const meses=GRAF_MESES.map((m,i)=>'<option value="'+(i+1)+'"'+(METAS_MES===i+1?' selected':'')+'>'+m+'</option>').join('');
+  const falta=r.meta!==null&&r.realizado!==null?Math.max(0,r.meta-r.realizado):null;
+  const atingido=r.meta>0&&r.realizado!==null?r.realizado/r.meta*100:null;
+  root.innerHTML='<div class="card"><h3>Planejamento de faturamento</h3><p class="graph-note">Projeção estimada pela sazonalidade dos anos anteriores. Não altera seu caixa, vendas ou histórico e não garante faturamento futuro.</p>'+
+    '<div class="graph-controls"><label>Ano da meta<select id="metaAno">'+opts+'</select></label><label>Margem adicional (%)<input id="metaMargem" type="number" inputmode="decimal" min="-90" max="300" step="0.1" value="'+cfg.margem+'"></label></div>'+
+    '<div class="actions"><button id="metaAplicarMargem" type="button" class="btn">Aplicar margem</button></div><div class="small muted" style="margin-top:10px">'+
+    'Tendência histórica: <b>'+escapeHtml(taxa)+'</b> '+(base.taxas.length?'('+base.taxas.length+' comparação(ões) entre anos)':'• média dos meses disponíveis, sem ajuste de crescimento')+
+    (base.anos.length?' • Anos de referência: '+base.anos.slice().reverse().join(', '):' • Sem base de anos anteriores.')+'</div>'+
+    (hist.erro?'<p class="graph-note">'+escapeHtml(hist.erro)+'</p>':'')+(salvo.erro?'<p class="graph-note">'+escapeHtml(salvo.erro)+'</p>':'')+
+    (!MOBILE_LAST_OK?'<p class="graph-note">Planilha ainda não lida; realizado pode estar indisponível.</p>':'')+
+    '<p id="metaStatus" role="status" class="small muted" style="margin:8px 0 0"></p>'+
+    '<div class="grid cards" style="margin-top:12px">'+cardMetric('Projeção anual',fmt(projecaoAnual),projecaoAnual===null?'Referências incompletas':'12 meses estimados','blue')+
+    cardMetric('Meta anual',fmt(metaAnual),metaAnual===null?'Metas incompletas':'Soma das 12 metas','green')+'</div></div>'+
+    grafCard('Projeção × meta × realizado','Valores mensais em reais. * O mês atual mostra somente o realizado até hoje; meses futuros permanecem sem realizado.',metasGrafico(rows))+
+    grafCard('Meta de cada mês','A meta automática aplica a margem sobre a projeção. Você pode substituir a meta de qualquer mês sem alterar as outras.',
+      '<label class="small muted" for="metaMes">Mês</label><select id="metaMes">'+meses+'</select>'+
+      '<div class="grid cards" style="margin-top:12px">'+cardMetric('Meta',fmt(r.meta),r.manual?'Personalizada':r.referencias.length+' referência(s) históricas','green')+
+      cardMetric('Realizado',fmt(r.realizado),r.emAndamento?'Até hoje':r.futuro?'Mês futuro':'Mês encerrado','blue')+
+      cardMetric('Atingimento',atingido===null?'—':atingido.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%',falta===null?'Sem comparação':falta===0?'Meta atingida':'Faltam '+grafReais(falta),'green')+'</div>'+
+      (atingido===null?'':'<div class="graph-track" style="margin-top:12px;height:13px"><div class="graph-fill" style="width:'+Math.max(0,Math.min(100,atingido))+'%;background:var(--green)"></div></div>')+
+      '<div style="margin-top:14px"><label class="small muted" for="metaManual">Definir meta manual (R$)</label><input id="metaManual" type="text" inputmode="decimal" placeholder="Ex.: 35.000,00" value="'+(r.meta===null?'':(r.meta/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}))+'"></div>'+
+      '<div class="actions"><button class="btn" id="metaSalvarManual" type="button">Salvar meta</button>'+(r.manual?'<button class="btn light" id="metaRestaurar" type="button">Voltar à automática</button>':'')+'</div><p id="metaStatusMes" role="status" class="small muted" style="margin:8px 0 0"></p>')+
+    grafCard('Planejamento mensal','Valores ausentes são indicados com traço. O valor realizado do mês em andamento é parcial.',metasTabela(rows))+
+    '<div class="card small muted"><b>Como calculamos</b><p style="margin:8px 0">Tendência: mediana de até três variações anuais, comparando no mínimo seis meses em comum. Projeção mensal: média de até três valores do mesmo mês em anos anteriores, atualizados pela tendência até o ano escolhido. Sem tendência suficiente, usamos a média sem crescimento. Só entram meses encerrados anteriores ao ano planejado.</p><p style="margin:0">A margem adicional e as metas manuais ficam salvas apenas neste navegador. Valores importados e demais gráficos permanecem intactos. Projeções podem mudar conforme novos meses forem encerrados; metas manuais permanecem fixas.</p></div>';
+  const status=document.getElementById('metaStatus'),statusMes=document.getElementById('metaStatusMes');
+  const salvar=(mudar,alvo)=>{try{metasSalvar(METAS_ANO,mudar);grafMetasMobile(root);document.getElementById(alvo).textContent='Salvo neste navegador.';}catch(e){document.getElementById(alvo).textContent='Não foi possível salvar: '+(e?.message||'erro local');}};
+  document.getElementById('metaAno').onchange=e=>{METAS_ANO=Number(e.target.value);METAS_MES=METAS_ANO===anoAtual?mesAtual:1;grafMetasMobile(root);};
+  document.getElementById('metaMes').onchange=e=>{METAS_MES=Number(e.target.value);grafMetasMobile(root);};
+  document.getElementById('metaAplicarMargem').onclick=()=>{
+    const raw=document.getElementById('metaMargem').value,margem=Number(raw);
+    if(raw.trim()===''||!Number.isFinite(margem)||margem< -90||margem>300){status.textContent='Informe uma margem entre -90% e 300%.';return;}
+    salvar(c=>{c.margem=margem;},'metaStatus');
+  };
+  document.getElementById('metaSalvarManual').onclick=()=>{
+    const v=metasReal(document.getElementById('metaManual').value);
+    if(v===null){statusMes.textContent='Informe uma meta válida em reais.';return;}
+    salvar(c=>{c.manuais[METAS_MES]=v;},'metaStatusMes');
+  };
+  const restaurar=document.getElementById('metaRestaurar');
+  if(restaurar)restaurar.onclick=()=>salvar(c=>{delete c.manuais[METAS_MES];},'metaStatusMes');
+}
+
 function renderGraficosMobile(){
   const root=document.getElementById('grafConteudoMobile');
   if(!root)return;
   const historico=GRAF_MODO==='historico';
   const comparativo=GRAF_MODO==='comparativo';
-  document.getElementById('grafControlesMobile').hidden=historico||comparativo;
+  const metas=GRAF_MODO==='metas';
+  document.getElementById('grafControlesMobile').hidden=historico||comparativo||metas;
+  if(metas){
+    document.getElementById('grafPeriodoMobile').textContent='Planejamento mensal com base no histórico';
+    grafMetasMobile(root);return;
+  }
   if(comparativo){
     document.getElementById('grafPeriodoMobile').textContent='Ano atual em relação aos anos anteriores';
     grafComparativoAnosMobile(root);return;
@@ -2159,4 +2336,5 @@ init();
 </script>
 </body>
 </html>
+
 
